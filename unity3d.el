@@ -1,7 +1,9 @@
 ;;; unity3d.el --- minor mode for Unity3D Projects -*- Mode: Emacs-Lisp; lexical-binding: t -*-
 
 (require 'cl-lib)
+(require 'browse-url)
 (require 'dired-aux)
+(require 'eww)
 (require 'subr-x)
 (require 'url)
 
@@ -43,6 +45,12 @@ When nil, Unity projects are discovered as direct subdirectories of
   "https://github.com/Unity-Technologies/UnityCsReference.git"
   "Git remote URL for UnityCsReference."
   :type 'string
+  :group 'unity3d)
+
+(defcustom unity3d-doc-display 'eww
+  "How Unity documentation HTML files are displayed."
+  :type '(choice (const :tag "Render in Emacs with EWW" eww)
+                 (const :tag "Open in system browser" browser))
   :group 'unity3d)
 
 (defcustom unity3d-command-prefix (kbd "C-c u")
@@ -497,8 +505,12 @@ to the matching tag/branch if an existing clone targets another version."
 ;; unity3d utils
 
 (defun unity3d--open-doc-file (file)
-  "Open documentation HTML FILE in Emacs."
-  (find-file file))
+  "Display documentation HTML FILE according to `unity3d-doc-display'."
+  (pcase unity3d-doc-display
+    ('eww (eww-open-file file))
+    ('browser (browse-url-of-file file))
+    (_ (user-error "Unknown Unity documentation display option: %S"
+                   unity3d-doc-display))))
 
 (defun unity3d--find-and-open (root pattern exact-regexp fallback-regexp wildcard-ext open-fn label)
   "Search ROOT for files matching PATTERN and open with OPEN-FN.
@@ -562,7 +574,7 @@ in Dired."
      "UnityCsReference files")))
 
 (defun unity3d-dired-open-marked-files ()
-  "Open marked Dired files in Emacs using `unity3d--open-doc-file'."
+  "Display marked Dired files using `unity3d--open-doc-file'."
   (interactive)
   (let ((marked-files (dired-get-marked-files)))
     ;; mark current file if no files are marked
@@ -575,20 +587,13 @@ in Dired."
   (dired-unmark-all-files 13)
   (kill-buffer (current-buffer)))
 
-(defvar unity3d-doc-codesearch-data nil)
-(defun unity3d-gen-doc-codesearch-data ()
-  'todo)
-
-(defun unity3d-search-doc (pattern case-sensitive?)
-  "Search documentation for PATTERN using the available code search."
+(defun unity3d-search-doc (pattern)
+  "Search local Unity documentation for PATTERN."
   (interactive
    (let* ((word (unity3d-current-word-or-region))
-          (input (read-string (concat "Search doc: ") word 'unity3d-find-doc-history))
-          (is-case-sensitive? (y-or-n-p "case sensitive? ")))
-     (list (if (string= input "") word input) is-case-sensitive?)))
-                                        ;(unity3d-find-name-dired (concat pattern ".html") unity3d-documentation-folder)
-  (let ((codesearch-global-data unity3d-doc-codesearch-data))
-    (codesearch pattern case-sensitive?)))
+          (input (read-string "Search doc: " word 'unity3d-find-doc-history)))
+     (list (if (string= input "") word input))))
+  (unity3d-find-doc pattern))
 
 (defvar unity3d-mode-map (make-sparse-keymap)
   "Keymap for `unity3d-mode'.")

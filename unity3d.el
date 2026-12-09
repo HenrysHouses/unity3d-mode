@@ -45,6 +45,34 @@ When nil, Unity projects are discovered as direct subdirectories of
   :type 'string
   :group 'unity3d)
 
+(defcustom unity3d-command-prefix (kbd "C-c u")
+  "Key sequence prefix for Unity3D commands.
+Documentation and UnityCsReference commands are bound beneath this prefix."
+  :type 'key-sequence
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'unity3d--refresh-mode-map)
+           (unity3d--refresh-mode-map)))
+  :group 'unity3d)
+
+(defcustom unity3d-find-doc-key (kbd "d")
+  "Key sequence for documentation search, relative to `unity3d-command-prefix'."
+  :type 'key-sequence
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'unity3d--refresh-mode-map)
+           (unity3d--refresh-mode-map)))
+  :group 'unity3d)
+
+(defcustom unity3d-find-cs-reference-key (kbd "c")
+  "Key sequence for UnityCsReference search, relative to `unity3d-command-prefix'."
+  :type 'key-sequence
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'unity3d--refresh-mode-map)
+           (unity3d--refresh-mode-map)))
+  :group 'unity3d)
+
 (defvar unity3d-rgrep-unity3d-extensions "*.cs")
 
 (defun unity3d--unity-project-root-p (dir)
@@ -562,23 +590,26 @@ in Dired."
   (let ((codesearch-global-data unity3d-doc-codesearch-data))
     (codesearch pattern case-sensitive?)))
 
-(defvar unity3d-mode-map
-  (let ((map (make-sparse-keymap)))
-    ;;(define-key map (kbd "<C-M-backspace>") 'unity3d-rgrep)
-    (define-key map (kbd "<C-=>") 'unity3d-find-doc)
-    (define-key map (kbd "<C-M-=>") 'unity3d-find-cs-reference)
-    (define-key map (kbd "C-c u d") 'unity3d-find-doc)
-    (define-key map (kbd "C-c u c") 'unity3d-find-cs-reference)
-    (define-key map (kbd "<C-return>") 'unity3d-search-doc)
-    ;; (define-key map (kbd "<C-M-return>") 'unity3d-rgrep-fast)
-    ;; (define-key map (kbd "C-M-'") 'unity3d-find-name-dired)
-    (define-key map (kbd "M-o") 'switch-to-prev-buffer)
-    (define-key map (kbd "C-M-o") 'switch-to-next-buffer)
+(defvar unity3d-mode-map (make-sparse-keymap)
+  "Keymap for `unity3d-mode'.")
 
-    ;;(define-key dired-mode-map (kbd "M-o") 'unity3d-dired-open-marked-files)
+(defvar unity3d--command-map (make-sparse-keymap)
+  "Prefix keymap for Unity3D commands.")
 
-    map)
-  "unity3d-mode keymap.")
+(defun unity3d--refresh-mode-map ()
+  "Rebuild Unity3D keymaps using `unity3d-command-prefix'."
+  (setq unity3d-mode-map (make-sparse-keymap)
+        unity3d--command-map (make-sparse-keymap))
+  (define-key unity3d--command-map unity3d-find-doc-key #'unity3d-find-doc)
+  (define-key unity3d--command-map unity3d-find-cs-reference-key
+    #'unity3d-find-cs-reference)
+  (define-key unity3d-mode-map unity3d-command-prefix unity3d--command-map)
+  (define-key unity3d-mode-map (kbd "<C-M-=>") #'unity3d-find-cs-reference)
+  (define-key unity3d-mode-map (kbd "<C-return>") #'unity3d-search-doc)
+  (define-key unity3d-mode-map (kbd "M-o") #'switch-to-prev-buffer)
+  (define-key unity3d-mode-map (kbd "C-M-o") #'switch-to-next-buffer))
+
+(unity3d--refresh-mode-map)
 
 (define-minor-mode unity3d-mode
   "Toggle unity3d mode."

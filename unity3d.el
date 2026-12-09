@@ -1,6 +1,5 @@
 ;;; unity3d.el --- minor mode for Unity3D Projects -*- Mode: Emacs-Lisp; lexical-binding: t -*-
 
-(require 'browse-url)
 (require 'cl-lib)
 (require 'dired-aux)
 (require 'subr-x)
@@ -44,13 +43,6 @@ When nil, Unity projects are discovered as direct subdirectories of
   "https://github.com/Unity-Technologies/UnityCsReference.git"
   "Git remote URL for UnityCsReference."
   :type 'string
-  :group 'unity3d)
-
-(defcustom unity3d-browser-cmd nil
-  "Optional shell command to open documentation files.
-When nil, `browse-url-of-file' is used."
-  :type '(choice (const :tag "Use Emacs browse-url" nil)
-                 string)
   :group 'unity3d)
 
 (defvar unity3d-rgrep-unity3d-extensions "*.cs")
@@ -477,12 +469,8 @@ to the matching tag/branch if an existing clone targets another version."
 ;; unity3d utils
 
 (defun unity3d--open-doc-file (file)
-  "Open documentation HTML FILE in the configured browser."
-  (if (and unity3d-browser-cmd (not (string-empty-p unity3d-browser-cmd)))
-      (start-process-shell-command
-       "unity3d-browser" nil
-       (format "%s %s" unity3d-browser-cmd (shell-quote-argument file)))
-    (browse-url-of-file file)))
+  "Open documentation HTML FILE in Emacs."
+  (find-file file))
 
 (defun unity3d--find-and-open (root pattern exact-regexp fallback-regexp wildcard-ext open-fn label)
   "Search ROOT for files matching PATTERN and open with OPEN-FN.
@@ -511,7 +499,7 @@ multiple matches in Dired."
 
 (defun unity3d-find-doc (pattern)
   "Search local Unity documentation matching the active project's version.
-Opens a single matching HTML page in the browser, or lists matches in Dired."
+Opens a single matching HTML page in Emacs, or lists matches in Dired."
   (interactive
    (let* ((word (unity3d-current-word-or-region))
           (input (read-string "Search doc: " word 'unity3d-find-doc-history)))
@@ -546,7 +534,7 @@ in Dired."
      "UnityCsReference files")))
 
 (defun unity3d-dired-open-marked-files ()
-  "Open marked Dired files using `unity3d--open-doc-file'."
+  "Open marked Dired files in Emacs using `unity3d--open-doc-file'."
   (interactive)
   (let ((marked-files (dired-get-marked-files)))
     ;; mark current file if no files are marked
@@ -564,7 +552,7 @@ in Dired."
   'todo)
 
 (defun unity3d-search-doc (pattern case-sensitive?)
-  "Tries to find documentation on the given string sequence. Then mark file with 'm', then '!' to execute the browser command on it."
+  "Search documentation for PATTERN using the available code search."
   (interactive
    (let* ((word (unity3d-current-word-or-region))
           (input (read-string (concat "Search doc: ") word 'unity3d-find-doc-history))

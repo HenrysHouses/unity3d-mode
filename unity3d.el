@@ -693,20 +693,6 @@ in Dired."
      #'find-file
      "UnityCsReference files")))
 
-(defun unity3d-dired-open-marked-files ()
-  "Display marked Dired files using `unity3d--open-doc-file'."
-  (interactive)
-  (let ((marked-files (dired-get-marked-files)))
-    ;; mark current file if no files are marked
-    (when (= (length marked-files) 0)
-      (dired-mark nil)
-      (setq marked-files (dired-get-marked-files)))
-    (dolist (file marked-files)
-      (unity3d--open-doc-file file)))
-  ;; 13 corresponds to the default char returned by the interactive command
-  (dired-unmark-all-files 13)
-  (kill-buffer (current-buffer)))
-
 (defun unity3d-search-doc (pattern)
   "Search local Unity documentation for PATTERN."
   (interactive
@@ -1549,10 +1535,8 @@ exits. Signals an error if the current window manager is not Hyprland."
     #'unity3d-roslyn-refresh-workspace-diagnostics)
   (define-key unity3d-mode-map unity3d-command-prefix unity3d--command-map)
   (setq unity3d--bound-command-prefix unity3d-command-prefix)
-  (define-key unity3d-mode-map (kbd "<C-M-=>") #'unity3d-find-cs-reference)
-  (define-key unity3d-mode-map (kbd "<C-return>") #'unity3d-search-doc)
-  (define-key unity3d-mode-map (kbd "M-o") #'switch-to-prev-buffer)
-  (define-key unity3d-mode-map (kbd "C-M-o") #'switch-to-next-buffer))
+  (define-key unity3d-mode-map (kbd "C-b") #'switch-to-prev-buffer)
+  (define-key unity3d-mode-map (kbd "C-M-b") #'switch-to-next-buffer))
 
 (unity3d--refresh-mode-map)
 
@@ -1577,12 +1561,9 @@ exits. Signals an error if the current window manager is not Hyprland."
 (add-hook 'unity3d-mode-hook
           (lambda ()
             (if unity3d-mode
-                (progn
-                  (unity3d-detect-current-project)
-                  (define-key dired-mode-map (kbd "M-o") #'unity3d-dired-open-marked-files))
+                (unity3d-detect-current-project)
               (unless (unity3d--emacs-project-root)
-                (setq unity3d-current-project nil))
-              (define-key dired-mode-map (kbd "M-o") nil))))
+                (setq unity3d-current-project nil)))))
 
 (add-hook 'find-file-hook #'unity3d-detect-current-project)
 (add-hook 'find-file-hook #'unity3d-maybe-enable-mode)

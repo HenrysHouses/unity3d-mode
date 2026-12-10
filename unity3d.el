@@ -763,6 +763,173 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
   (interactive)
   (unity3d-cli-command "command" "editor.playmode pause"))
 
+(defvar unity3d--play-watch-timer nil
+  "Timer polling Unity Play mode state for focus restoration.")
+
+(defvar unity3d--play-watch-process nil
+  "Active async process checking Unity Play mode state.")
+
+(defvar unity3d--play-watch-saw-playing nil
+  "Non-nil once Play mode has been observed as active.")
+
+(defvar unity3d--play-watch-start-time nil
+  "Timestamp when `unity3d-play-and-focus' started watching Play mode.")
+
+(defun unity3d--stop-play-watch ()
+  "Cancel any active Unity Play mode focus watcher."
+  (when (timerp unity3d--play-watch-timer)
+    (cancel-timer unity3d--play-watch-timer))
+  (setq unity3d--play-watch-timer nil)
+  (when (process-live-p unity3d--play-watch-process)
+    (delete-process unity3d--play-watch-process))
+  (setq unity3d--play-watch-process nil
+        unity3d--play-watch-saw-playing nil
+        unity3d--play-watch-start-time nil))
+
+(defun unity3d--hyprland-p ()
+  "Return non-nil if the active window manager is Hyprland."
+  (and (executable-find "hyprctl")
+       (let ((sig (getenv "HYPRLAND_INSTANCE_SIGNATURE")))
+         (and sig (not (string-empty-p sig))))))
+
+(defun unity3d--hyprland-json (&rest args)
+  "Run `hyprctl -j' with ARGS and return parsed JSON."
+  (with-temp-buffer
+    (let ((exit-code (apply #'call-process "hyprctl" nil t nil "-j" args)))
+      (unless (zerop exit-code)
+        (error "hyprctl %s failed (exit %d): %s"
+               (mapconcat #'identity args " ")
+               exit-code
+               (string-trim (buffer-string))))
+      (goto-char (point-min))
+      (json-parse-string (buffer-string)
+                         :object-type 'alist
+                         :array-type 'list
+                         :null-object nil
+                         :false-object :false))))
+
+(defun unity3d--hyprland-focus-address (address)
+  "Focus the Hyprland window with ADDRESS."
+  (when (and address (not (string-empty-p address)))
+    (call-process "hyprctl" nil nil nil "dispatch" "focuswindow"
+                  (format "address:%s" address))))
+
+(defun unity3d--hyprland-find-unity-window (project-name)
+  "Find the Unity Hyprland client address for PROJECT-NAME.
+Prefers a Unity window titled \"Game\", otherwise a Unity window whose
+title contains PROJECT-NAME."
+  (let* ((clients (unity3d--hyprland-json "clients"))
+         (unity-clients (seq-filter
+                         (lambda (client)
+                           (equal (alist-get 'class client) "Unity"))
+                         clients))
+         (game-window (seq-find
+                       (lambda (client)
+                         (string= (or (alist-get 'title client) "") "Game"))
+                       unity-clients))
+         (project-window (seq-find
+                          (lambda (client)
+                            (string-match-p
+                             (regexp-quote project-name)
+                             (or (alist-get 'title client) "")))
+                          unity-clients)))
+    (alist-get 'address (or game-window project-window))))
+
+(defun unity3d--parse-unity-is-playing-json (output)
+  "Extract the Play mode state from `unity --json command script eval' OUTPUT.
+Returns `playing', `stopped', or `unknown'."
+  (condition-case nil
+      (let* ((parsed (json-parse-string output
+                                        :object-type 'alist
+                                        :array-type 'list
+                                        :null-object nil
+                                        :false-object :false))
+             (data (alist-get 'data parsed))
+             (val (cond
+                   ((and (listp data) (assq 'result data)) (alist-get 'result data))
+                   ((and (listp data) (assq 'value data)) (alist-get 'value data))
+                   ((assq 'result parsed) (alist-get 'result parsed))
+                   (t data))))
+        (cond
+         ((eq val t) 'playing)
+         ((eq val :false) 'stopped)
+         ((stringp val)
+          (cond
+           ((string-match-p "\\`true\\'" (string-trim val)) 'playing)
+           ((string-match-p "\\`false\\'" (string-trim val)) 'stopped)
+           (t 'unknown)))
+         (t 'unknown)))
+    (error 'unknown)))
+
+(defun unity3d--poll-play-mode-exit (trimmed-root emacs-address)
+  "Asynchronously check if Unity has exited Play mode and restore EMACS-ADDRESS."
+  (unless (process-live-p unity3d--play-watch-process)
+    (let* ((process-environment (cons (concat "UNITY_PROJECT_PATH=" trimmed-root)
+                                      process-environment))
+           (default-directory (file-name-as-directory trimmed-root))
+           (buf (generate-new-buffer " *unity3d-play-watch*")))
+      (setq unity3d--play-watch-process
+            (make-process
+             :name "unity3d-play-watch"
+             :buffer buf
+             :command (list unity3d-cli-executable
+                            "--json" "command" "script eval" "--code"
+                            "return UnityEditor.EditorApplication.isPlaying;")
+             :noquery t
+             :sentinel
+             (lambda (proc _event)
+               (when (memq (process-status proc) '(exit signal))
+                 (let ((output (when (buffer-live-p (process-buffer proc))
+                                 (with-current-buffer (process-buffer proc)
+                                   (buffer-string))))
+                       (exit-code (process-exit-status proc)))
+                   (when (buffer-live-p (process-buffer proc))
+                     (kill-buffer (process-buffer proc)))
+                   (setq unity3d--play-watch-process nil)
+                   (if (not (zerop exit-code))
+                       (unity3d--stop-play-watch)
+                     (pcase (unity3d--parse-unity-is-playing-json (or output ""))
+                       ('playing
+                        (setq unity3d--play-watch-saw-playing t))
+                       ('stopped
+                        (when (or unity3d--play-watch-saw-playing
+                                  (and unity3d--play-watch-start-time
+                                       (> (- (float-time) unity3d--play-watch-start-time) 4.0)))
+                          (unity3d--stop-play-watch)
+                          (when (unity3d--hyprland-p)
+                            (unity3d--hyprland-focus-address emacs-address))
+                          (message "Unity exited Play mode")))))))))))))
+
+;;;###autoload
+(defun unity3d-play-and-focus ()
+  "Enter Unity Play mode, focus Unity on Hyprland, and return focus on exit.
+Focuses a Unity window titled \"Game\" if present, otherwise the Unity
+window whose title contains the active project name. Signals an error if
+the current window manager is not Hyprland."
+  (interactive)
+  (unless (unity3d--hyprland-p)
+    (user-error "Window focus switching is currently only supported on Hyprland"))
+  (let ((root (unity3d--emacs-project-root)))
+    (unless root
+      (user-error "Only available in a Unity project"))
+    (let* ((trimmed-root (directory-file-name (expand-file-name root)))
+           (project-name (file-name-nondirectory trimmed-root))
+           (emacs-address (alist-get 'address (unity3d--hyprland-json "activewindow")))
+           (unity-address (unity3d--hyprland-find-unity-window project-name)))
+      (unless unity-address
+        (user-error "No Unity Hyprland window found for project %s" project-name))
+      (unity3d--stop-play-watch)
+      (unity3d-cli-command
+       "command" "script eval" "--code"
+       "return UnityEditor.EditorApplication.isPlaying = true;")
+      (unity3d--hyprland-focus-address unity-address)
+      (setq unity3d--play-watch-saw-playing nil
+            unity3d--play-watch-start-time (float-time)
+            unity3d--play-watch-timer
+            (run-with-timer 0.75 0.75
+                            #'unity3d--poll-play-mode-exit
+                            trimmed-root emacs-address)))))
+
 ;;;###autoload
 (defun unity3d-open-scene ()
   "Prompt for a `.unity' scene under Assets/ and open it in Unity."
@@ -1159,6 +1326,7 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
   (define-key unity3d--command-map (kbd "r") #'unity3d-recompile)
   (define-key unity3d--command-map (kbd "e") #'unity3d-check-script-errors)
   (define-key unity3d--command-map (kbd "p") #'unity3d-toggle-play)
+  (define-key unity3d--command-map (kbd "P") #'unity3d-play-and-focus)
   (define-key unity3d--command-map (kbd "a") #'unity3d-toggle-pause)
   (define-key unity3d--command-map (kbd "s") #'unity3d-open-scene)
   (define-key unity3d--command-map (kbd "n") #'unity3d-new-scene)

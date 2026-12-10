@@ -811,17 +811,37 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
 (defun unity3d--hyprland-focus-address (address)
   "Focus the Hyprland window with ADDRESS."
   (when (and address (not (string-empty-p address)))
-    (call-process "hyprctl" nil nil nil "dispatch" "focuswindow"
-                  (format "address:%s" address))))
+    (with-temp-buffer
+      (let ((exit-code (call-process "hyprctl" nil t nil
+                                     "dispatch" "focuswindow"
+                                     (format "address:%s" address))))
+        (unless (zerop exit-code)
+          (user-error "hyprctl focuswindow %s failed: %s"
+                      address (string-trim (buffer-string))))))))
+
+(defun unity3d--hyprland-focus-emacs (&optional address)
+  "Focus the Emacs Hyprland window by ADDRESS or `(emacs-pid)'."
+  (let ((target (if (and address (not (string-empty-p address)))
+                    (format "address:%s" address)
+                  (format "pid:%d" (emacs-pid)))))
+    (with-temp-buffer
+      (let ((exit-code (call-process "hyprctl" nil t nil
+                                     "dispatch" "focuswindow" target)))
+        (when (and (not (zerop exit-code))
+                   (string-prefix-p "address:" target))
+          (call-process "hyprctl" nil nil nil
+                        "dispatch" "focuswindow"
+                        (format "pid:%d" (emacs-pid))))))))
 
 (defun unity3d--hyprland-find-unity-window (project-name)
   "Find the Unity Hyprland client address for PROJECT-NAME.
-Prefers a Unity window titled \"Game\", otherwise a Unity window whose
-title contains PROJECT-NAME."
+Prefers a mapped Unity window titled \"Game\", otherwise a mapped Unity
+window whose title contains PROJECT-NAME."
   (let* ((clients (unity3d--hyprland-json "clients"))
          (unity-clients (seq-filter
                          (lambda (client)
-                           (equal (alist-get 'class client) "Unity"))
+                           (and (equal (alist-get 'class client) "Unity")
+                                (not (eq (alist-get 'mapped client) :false))))
                          clients))
          (game-window (seq-find
                        (lambda (client)
@@ -861,6 +881,18 @@ Returns `playing', `stopped', or `unknown'."
          (t 'unknown)))
     (error 'unknown)))
 
+(defun unity3d--unity-playing-p (trimmed-root)
+  "Return non-nil if the Unity project at TRIMMED-ROOT is currently in Play mode."
+  (let* ((process-environment (cons (concat "UNITY_PROJECT_PATH=" trimmed-root)
+                                    process-environment))
+         (default-directory (file-name-as-directory trimmed-root)))
+    (with-temp-buffer
+      (let ((exit-code (call-process unity3d-cli-executable nil t nil
+                                     "--json" "command" "script eval" "--code"
+                                     "return UnityEditor.EditorApplication.isPlaying;")))
+        (when (zerop exit-code)
+          (eq (unity3d--parse-unity-is-playing-json (buffer-string)) 'playing))))))
+
 (defun unity3d--poll-play-mode-exit (trimmed-root emacs-address)
   "Asynchronously check if Unity has exited Play mode and restore EMACS-ADDRESS."
   (unless (process-live-p unity3d--play-watch-process)
@@ -897,38 +929,41 @@ Returns `playing', `stopped', or `unknown'."
                                        (> (- (float-time) unity3d--play-watch-start-time) 4.0)))
                           (unity3d--stop-play-watch)
                           (when (unity3d--hyprland-p)
-                            (unity3d--hyprland-focus-address emacs-address))
+                            (unity3d--hyprland-focus-emacs emacs-address))
                           (message "Unity exited Play mode")))))))))))))
 
 ;;;###autoload
 (defun unity3d-play-and-focus ()
-  "Enter Unity Play mode, focus Unity on Hyprland, and return focus on exit.
-Focuses a Unity window titled \"Game\" if present, otherwise the Unity
-window whose title contains the active project name. Signals an error if
-the current window manager is not Hyprland."
+  "Focus Unity on Hyprland, enter Play mode, and restore Emacs focus on exit.
+Checks whether Unity is already in Play mode first; if not, focuses a
+mapped Unity window titled \"Game\" (or containing the project name),
+enters Play mode, and restores Emacs focus via Hyprland when Play mode
+exits. Signals an error if the current window manager is not Hyprland."
   (interactive)
   (unless (unity3d--hyprland-p)
     (user-error "Window focus switching is currently only supported on Hyprland"))
   (let ((root (unity3d--emacs-project-root)))
     (unless root
       (user-error "Only available in a Unity project"))
-    (let* ((trimmed-root (directory-file-name (expand-file-name root)))
-           (project-name (file-name-nondirectory trimmed-root))
-           (emacs-address (alist-get 'address (unity3d--hyprland-json "activewindow")))
-           (unity-address (unity3d--hyprland-find-unity-window project-name)))
-      (unless unity-address
-        (user-error "No Unity Hyprland window found for project %s" project-name))
-      (unity3d--stop-play-watch)
-      (unity3d-cli-command
-       "command" "script eval" "--code"
-       "return UnityEditor.EditorApplication.isPlaying = true;")
-      (unity3d--hyprland-focus-address unity-address)
-      (setq unity3d--play-watch-saw-playing nil
-            unity3d--play-watch-start-time (float-time)
-            unity3d--play-watch-timer
-            (run-with-timer 0.75 0.75
-                            #'unity3d--poll-play-mode-exit
-                            trimmed-root emacs-address)))))
+    (let ((trimmed-root (directory-file-name (expand-file-name root))))
+      (if (unity3d--unity-playing-p trimmed-root)
+          (message "Unity is already in Play mode")
+        (let* ((project-name (file-name-nondirectory trimmed-root))
+               (emacs-address (alist-get 'address (unity3d--hyprland-json "activewindow")))
+               (unity-address (unity3d--hyprland-find-unity-window project-name)))
+          (unless unity-address
+            (user-error "No Unity Hyprland window found for project %s" project-name))
+          (unity3d--stop-play-watch)
+          (unity3d--hyprland-focus-address unity-address)
+          (unity3d-cli-command
+           "command" "script eval" "--code"
+           "return UnityEditor.EditorApplication.isPlaying = true;")
+          (setq unity3d--play-watch-saw-playing nil
+                unity3d--play-watch-start-time (float-time)
+                unity3d--play-watch-timer
+                (run-with-timer 0.75 0.75
+                                #'unity3d--poll-play-mode-exit
+                                trimmed-root emacs-address)))))))
 
 ;;;###autoload
 (defun unity3d-open-scene ()

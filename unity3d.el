@@ -775,6 +775,9 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
 (defvar unity3d--play-watch-start-time nil
   "Timestamp when `unity3d-play-and-focus' started watching Play mode.")
 
+(defvar unity3d--play-watch-last-error nil
+  "Most recent transient error reported by the Play mode watcher.")
+
 (defun unity3d--stop-play-watch ()
   "Cancel any active Unity Play mode focus watcher."
   (when (timerp unity3d--play-watch-timer)
@@ -784,7 +787,8 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
     (delete-process unity3d--play-watch-process))
   (setq unity3d--play-watch-process nil
         unity3d--play-watch-saw-playing nil
-        unity3d--play-watch-start-time nil))
+        unity3d--play-watch-start-time nil
+        unity3d--play-watch-last-error nil))
 
 (defun unity3d--hyprland-p ()
   "Return non-nil if the active window manager is Hyprland."
@@ -833,7 +837,12 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
       (let ((exit-code (unity3d--hyprland-dispatch-focus target)))
         (when (and (not (zerop exit-code))
                    (string-prefix-p "address:" target))
-          (unity3d--hyprland-dispatch-focus (format "pid:%d" (emacs-pid))))))))
+          (erase-buffer)
+          (setq target (format "pid:%d" (emacs-pid))
+                exit-code (unity3d--hyprland-dispatch-focus target)))
+        (unless (zerop exit-code)
+          (user-error "Hyprland could not focus Emacs (%s): %s"
+                      target (string-trim (buffer-string))))))))
 
 (defun unity3d--hyprland-find-unity-window (project-name)
   "Find the Unity Hyprland client address for PROJECT-NAME.
@@ -859,7 +868,7 @@ window whose title contains PROJECT-NAME."
 
 (defun unity3d--parse-unity-is-playing-json (output)
   "Extract the Play mode state from `unity --json command script eval' OUTPUT.
-Returns `playing', `stopped', or `unknown'."
+Returns `playing', `busy', `stopped', or `unknown'."
   (condition-case nil
       (let* ((parsed (json-parse-string output
                                         :object-type 'alist
@@ -880,8 +889,9 @@ Returns `playing', `stopped', or `unknown'."
          ((eq val :false) 'stopped)
          ((stringp val)
           (cond
-           ((string-match-p "\\`true\\'" (string-trim val)) 'playing)
-           ((string-match-p "\\`false\\'" (string-trim val)) 'stopped)
+           ((member (string-trim val) '("true" "playing")) 'playing)
+           ((member (string-trim val) '("busy" "compiling")) 'busy)
+           ((member (string-trim val) '("false" "stopped")) 'stopped)
            (t 'unknown)))
          (t 'unknown)))
     (error 'unknown)))
@@ -898,6 +908,22 @@ Returns `playing', `stopped', or `unknown'."
         (when (zerop exit-code)
           (eq (unity3d--parse-unity-is-playing-json (buffer-string)) 'playing))))))
 
+(defun unity3d--play-watch-editor-unavailable-p (output)
+  "Return non-nil when OUTPUT explicitly says no Unity Editor is available."
+  (let ((text (downcase output)))
+    (or (string-match-p "editor_not_running" text)
+        (string-match-p "no running unity editor" text)
+        (string-match-p "no editor available" text)
+        (string-match-p "no unity editor available" text))))
+
+(defun unity3d--play-watch-retryable-error-p (output)
+  "Return non-nil when OUTPUT describes a transient Unity connection failure."
+  (let ((text (downcase output)))
+    (or (string-match-p "terminal\\.width must be a positive whole number" text)
+        (string-match-p
+         "\\(?:econnrefused\\|econnreset\\|etimedout\\|connection.*\\(?:closed\\|lost\\|refused\\|reset\\|failed\\|timed out\\)\\|\\(?:closed\\|lost\\|refused\\|reset\\|failed\\|timed out\\).*connection\\|socket.*\\(?:closed\\|hang up\\|reset\\)\\|broken pipe\\|editor.*not responding\\|editor.*temporarily unavailable\\|editor.*reloading\\|editor.*compiling\\|domain reload\\)"
+         text))))
+
 (defun unity3d--poll-play-mode-exit (trimmed-root emacs-address)
   "Asynchronously check if Unity has exited Play mode and restore EMACS-ADDRESS."
   (unless (process-live-p unity3d--play-watch-process)
@@ -911,7 +937,8 @@ Returns `playing', `stopped', or `unknown'."
              :buffer buf
              :command (list unity3d-cli-executable
                             "--json" "command" "script eval" "--code"
-                            "return UnityEditor.EditorApplication.isPlaying;")
+                            "return UnityEditor.EditorApplication.isPlaying ? \"playing\" : (UnityEditor.EditorApplication.isCompiling || UnityEditor.EditorApplication.isUpdating || UnityEditor.EditorApplication.isPlayingOrWillChangePlaymode) ? \"busy\" : \"stopped\";")
+             :connection-type 'pipe
              :noquery t
              :sentinel
              (lambda (proc _event)
@@ -923,11 +950,33 @@ Returns `playing', `stopped', or `unknown'."
                    (when (buffer-live-p (process-buffer proc))
                      (kill-buffer (process-buffer proc)))
                    (setq unity3d--play-watch-process nil)
-                   (if (not (zerop exit-code))
+                   (cond
+                    ((unity3d--play-watch-editor-unavailable-p (or output ""))
+                     (unity3d--stop-play-watch)
+                     (message "Unity Editor is unavailable; stopped Play mode watcher: %s"
+                              (string-trim (or output ""))))
+                    ((not (zerop exit-code))
+                     (if (unity3d--play-watch-retryable-error-p (or output ""))
+                         (unless (equal output unity3d--play-watch-last-error)
+                           (setq unity3d--play-watch-last-error output)
+                           (message "Unity poll temporarily failed; retrying: %s"
+                                    (string-trim (or output ""))))
                        (unity3d--stop-play-watch)
+                       (message "Unity play-mode watcher stopped: CLI exit %s: %s"
+                                exit-code (string-trim (or output "")))))
+                    ((unity3d--play-watch-retryable-error-p (or output ""))
+                     (unless (equal output unity3d--play-watch-last-error)
+                       (setq unity3d--play-watch-last-error output)
+                       (message "Unity poll temporarily failed; retrying: %s"
+                                (string-trim (or output "")))))
+                    (t
+                     (when unity3d--play-watch-last-error
+                       (setq unity3d--play-watch-last-error nil)
+                       (message "Unity polling recovered; continuing Play mode watch"))
                      (pcase (unity3d--parse-unity-is-playing-json (or output ""))
                        ('playing
                         (setq unity3d--play-watch-saw-playing t))
+                       ('busy nil)
                        ('stopped
                         (when (or unity3d--play-watch-saw-playing
                                   (and unity3d--play-watch-start-time
@@ -935,7 +984,11 @@ Returns `playing', `stopped', or `unknown'."
                           (unity3d--stop-play-watch)
                           (when (unity3d--hyprland-p)
                             (unity3d--hyprland-focus-emacs emacs-address))
-                          (message "Unity exited Play mode")))))))))))))
+                          (message "Unity exited Play mode; Emacs focus restored")))
+                       ('unknown
+                        (unity3d--stop-play-watch)
+                        (message "Unity play-mode watcher stopped: unrecognized CLI response: %s"
+                                 (string-trim (or output "")))))))))))))))
 
 ;;;###autoload
 (defun unity3d-play-and-focus ()
@@ -968,7 +1021,8 @@ exits. Signals an error if the current window manager is not Hyprland."
             unity3d--play-watch-timer
             (run-with-timer 0.75 0.75
                             #'unity3d--poll-play-mode-exit
-                            trimmed-root emacs-address)))))
+                            trimmed-root emacs-address))
+      (message "Watching Unity Play mode; Emacs focus will be restored on exit"))))
 
 ;;;###autoload
 (defun unity3d-open-scene ()

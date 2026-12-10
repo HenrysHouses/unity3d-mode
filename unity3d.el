@@ -714,7 +714,8 @@ in Dired."
 ;; unity3d CLI & editor control
 
 (defun unity3d-cli-command (&rest args)
-  "Run `unity3d-cli-executable' with ARGS in the active Unity project root."
+  "Run `unity3d-cli-executable' with ARGS in the active Unity project root.
+Output is sent to the echo area / `*Messages*' without opening a buffer pane."
   (let ((root (unity3d--emacs-project-root)))
     (unless root
       (user-error "Only available in a Unity project"))
@@ -723,15 +724,18 @@ in Dired."
     (let* ((trimmed-root (directory-file-name (expand-file-name root)))
            (default-directory (file-name-as-directory trimmed-root))
            (process-environment (cons (concat "UNITY_PROJECT_PATH=" trimmed-root)
-                                      process-environment))
-           (buffer (get-buffer-create "*Unity CLI*")))
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t))
-          (erase-buffer)))
-      (if (zerop (apply #'call-process unity3d-cli-executable nil buffer t args))
-          (message "%s" (with-current-buffer buffer (string-trim (buffer-string))))
-        (pop-to-buffer buffer)
-        (user-error "Unity CLI command failed; see *Unity CLI*")))))
+                                      process-environment)))
+      (with-temp-buffer
+        (let* ((exit-code (apply #'call-process unity3d-cli-executable nil t nil args))
+               (output (string-trim (buffer-string))))
+          (if (zerop exit-code)
+              (message "%s" (if (string-empty-p output)
+                                "Unity CLI command succeeded"
+                              output))
+            (user-error "Unity CLI failed: %s"
+                        (if (string-empty-p output)
+                            (format "exit %d" exit-code)
+                          output))))))))
 
 ;;;###autoload
 (defun unity3d-recompile ()
@@ -741,10 +745,9 @@ in Dired."
 
 ;;;###autoload
 (defun unity3d-check-script-errors ()
-  "Fetch recent error logs from the Unity console into `*Unity CLI*'."
+  "Fetch recent error logs from the Unity console to the echo area."
   (interactive)
-  (unity3d-cli-command "--format" "json" "command" "console get" "--tail" "100" "--level" "error")
-  (pop-to-buffer "*Unity CLI*"))
+  (unity3d-cli-command "--format" "json" "command" "console get" "--tail" "100" "--level" "error"))
 
 ;;;###autoload
 (defun unity3d-toggle-play ()

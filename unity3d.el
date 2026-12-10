@@ -4,12 +4,56 @@
 (require 'browse-url)
 (require 'dired-aux)
 (require 'eww)
+(require 'seq)
 (require 'subr-x)
 (require 'url)
+
+(defvar dape-configs)
+(defvar doom-emacs-dir)
+(defvar lsp--buffer-workspaces)
+(defvar lsp--cur-workspace)
+(defvar lsp--semantic-tokens-cache)
+(defvar lsp-progress-function)
+
+(declare-function evil-ex-define-cmd "evil-ex" (cmd function))
+(declare-function lsp--client-server-id "lsp-mode" (client))
+(declare-function lsp--semantic-tokens-putcache "lsp-semantic-tokens" (&rest args))
+(declare-function lsp--semantic-tokens-request "lsp-semantic-tokens" (region &optional no-check))
+(declare-function lsp--uri-to-path "lsp-mode" (uri))
+(declare-function lsp--window-show-message "lsp-mode" (workspace params))
+(declare-function lsp--workspace-client "lsp-mode" (workspace))
+(declare-function lsp--workspace-diagnostics "lsp-mode" (workspace))
+(declare-function lsp--workspace-server-capabilities "lsp-mode" (workspace))
+(declare-function lsp-activate-on "lsp-mode" (&rest languages))
+(declare-function lsp-diagnostics--apply-pull-diagnostics "lsp-diagnostics" (workspace path kind items))
+(declare-function lsp-get "lsp-protocol" (from key))
+(declare-function lsp-register-client "lsp-mode" (client))
+(declare-function lsp-register-custom-settings "lsp-mode" (settings))
+(declare-function lsp-request-async "lsp-mode" (method params callback &rest args))
+(declare-function lsp-stdio-connection "lsp-mode" (command &optional test-command))
+(declare-function lsp-workspaces "lsp-mode" ())
+(declare-function make-lsp-client "lsp-mode" (&rest args))
 
 (defun unity3d--home-dir ()
   "Return the user's home directory from $HOME."
   (file-name-as-directory (or (getenv "HOME") (expand-file-name "~"))))
+
+(defconst unity3d--package-dir
+  (file-name-directory
+   (or load-file-name buffer-file-name (locate-library "unity3d") default-directory))
+  "Directory from which `unity3d' was loaded.")
+
+(defun unity3d--default-analyzer-targets ()
+  "Locate the bundled UnityAnalyzer.targets file, if present."
+  (let* ((local-targets (expand-file-name "UnityAnalyzer.targets" unity3d--package-dir))
+         (true-dir (file-name-directory
+                    (file-truename
+                     (or load-file-name buffer-file-name (locate-library "unity3d") default-directory))))
+         (true-targets (expand-file-name "UnityAnalyzer.targets" true-dir)))
+    (cond
+     ((file-exists-p local-targets) local-targets)
+     ((file-exists-p true-targets) true-targets)
+     (t nil))))
 
 (defgroup unity3d nil
   "Minor mode for working in Unity3D projects."
@@ -81,14 +125,85 @@ Documentation and UnityCsReference commands are bound beneath this prefix."
            (unity3d--refresh-mode-map)))
   :group 'unity3d)
 
+(defcustom unity3d-auto-enable t
+  "When non-nil, automatically enable `unity3d-mode' in Unity project buffers."
+  :type 'boolean
+  :group 'unity3d)
+
+(defcustom unity3d-cli-executable "unity"
+  "Executable name or path for the Unity CLI."
+  :type 'string
+  :group 'unity3d)
+
+(defcustom unity3d-enable-evil-ex-commands t
+  "When non-nil, register `:wr' and `:war' Evil Ex commands when Evil loads."
+  :type 'boolean
+  :group 'unity3d)
+
+(defcustom unity3d-enable-roslyn-lsp t
+  "When non-nil, register the `roslyn-unity' LSP client and workspace helpers."
+  :type 'boolean
+  :group 'unity3d)
+
+(defcustom unity3d-roslyn-language-server
+  (or (executable-find "roslyn-language-server")
+      (let ((mason (expand-file-name ".local/share/nvim/mason/bin/roslyn-language-server"
+                                     (unity3d--home-dir))))
+        (and (file-executable-p mason) mason)))
+  "Path to the Roslyn language server executable for Unity C# projects."
+  :type '(choice (const :tag "Disabled" nil)
+                 file)
+  :group 'unity3d)
+
+(defcustom unity3d-unity-analyzer-targets
+  (unity3d--default-analyzer-targets)
+  "Path to the MSBuild targets file that injects Microsoft.Unity.Analyzers."
+  :type '(choice (const :tag "Disabled" nil)
+                 file)
+  :group 'unity3d)
+
+(defcustom unity3d-unity-analyzer-dll
+  (expand-file-name "Development/analyzers/dotnet/cs/Microsoft.Unity.Analyzers.dll"
+                    (unity3d--home-dir))
+  "Path to Microsoft.Unity.Analyzers.dll passed via `UNITY_ANALYZER_DLL'."
+  :type '(choice (const :tag "Disabled" nil)
+                 file)
+  :group 'unity3d)
+
+(defcustom unity3d-roslyn-workspace-refresh-min-interval 15.0
+  "Minimum seconds between automatic full-workspace Roslyn diagnostic pulls."
+  :type 'number
+  :group 'unity3d)
+
+(defcustom unity3d-enable-dape t
+  "When non-nil, register the `unity' debug configuration with `dape'."
+  :type 'boolean
+  :group 'unity3d)
+
+(defcustom unity3d-dape-monodbg-path
+  (expand-file-name "debug-adapters/dotrush/monodbg.dll"
+                    (if (boundp 'doom-emacs-dir)
+                        doom-emacs-dir
+                      user-emacs-directory))
+  "Path to DotRush's `monodbg.dll' Unity debug adapter."
+  :type '(choice (const :tag "Disabled" nil)
+                 file)
+  :group 'unity3d)
+
 (defvar unity3d-rgrep-unity3d-extensions "*.cs")
 
 (defun unity3d--unity-project-root-p (dir)
   "Return non-nil if DIR is a Unity project root."
   (and dir
        (file-directory-p dir)
+       (file-directory-p (expand-file-name "Assets" dir))
        (file-exists-p
         (expand-file-name "ProjectSettings/ProjectVersion.txt" dir))))
+
+(defun unity3d-project-p (&optional dir)
+  "Return non-nil if DIR or the current buffer belongs to a Unity project."
+  (let ((default-directory (or dir default-directory)))
+    (and (unity3d--emacs-project-root) t)))
 
 (defun unity3d--emacs-project-root ()
   "Return the active Emacs project root if it is a Unity project, else nil.
@@ -595,20 +710,430 @@ in Dired."
      (list (if (string= input "") word input))))
   (unity3d-find-doc pattern))
 
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; unity3d CLI & editor control
+
+(defun unity3d-cli-command (&rest args)
+  "Run `unity3d-cli-executable' with ARGS in the active Unity project root."
+  (let ((root (unity3d--emacs-project-root)))
+    (unless root
+      (user-error "Only available in a Unity project"))
+    (unless (executable-find unity3d-cli-executable)
+      (user-error "Unity CLI executable not found: %s" unity3d-cli-executable))
+    (let* ((trimmed-root (directory-file-name (expand-file-name root)))
+           (default-directory (file-name-as-directory trimmed-root))
+           (process-environment (cons (concat "UNITY_PROJECT_PATH=" trimmed-root)
+                                      process-environment))
+           (buffer (get-buffer-create "*Unity CLI*")))
+      (with-current-buffer buffer
+        (let ((inhibit-read-only t))
+          (erase-buffer)))
+      (if (zerop (apply #'call-process unity3d-cli-executable nil buffer t args))
+          (message "%s" (with-current-buffer buffer (string-trim (buffer-string))))
+        (pop-to-buffer buffer)
+        (user-error "Unity CLI command failed; see *Unity CLI*")))))
+
+;;;###autoload
+(defun unity3d-recompile ()
+  "Trigger script recompilation in the active Unity project."
+  (interactive)
+  (unity3d-cli-command "recompile"))
+
+;;;###autoload
+(defun unity3d-check-script-errors ()
+  "Fetch recent error logs from the Unity console into `*Unity CLI*'."
+  (interactive)
+  (unity3d-cli-command "--format" "json" "command" "console get" "--tail" "100" "--level" "error")
+  (pop-to-buffer "*Unity CLI*"))
+
+;;;###autoload
+(defun unity3d-toggle-play ()
+  "Toggle Unity Editor play mode."
+  (interactive)
+  (unity3d-cli-command
+   "command" "script eval" "--code"
+   "return UnityEditor.EditorApplication.isPlaying = !UnityEditor.EditorApplication.isPlaying;"))
+
+;;;###autoload
+(defun unity3d-toggle-pause ()
+  "Toggle Unity Editor play mode pause."
+  (interactive)
+  (unity3d-cli-command "command" "editor.playmode pause"))
+
+;;;###autoload
+(defun unity3d-open-scene ()
+  "Prompt for a `.unity' scene under Assets/ and open it in Unity."
+  (interactive)
+  (let ((root (unity3d--emacs-project-root)))
+    (unless root
+      (user-error "Not in a Unity project"))
+    (let ((files (directory-files-recursively (expand-file-name "Assets" root) "\\.unity$")))
+      (unless files
+        (user-error "No .unity scenes found under Assets/"))
+      (let ((scene (completing-read "Unity scene: " files nil t)))
+        (unity3d-cli-command "command" "scene open" "--path"
+                             (file-relative-name scene root))))))
+
+;;;###autoload
+(defun unity3d-new-scene ()
+  "Create a new Unity scene at a prompted path under Assets/."
+  (interactive)
+  (let ((path (read-string "New scene path (under Assets/): " "Assets/Scenes/NewScene.unity")))
+    (unity3d-cli-command "command" "scene create" "--path" path "--template" "default")))
+
+;;;###autoload
+(defun unity3d-evil-write-and-recompile ()
+  "Save the current buffer and recompile Unity if it is a Unity C# buffer."
+  (interactive)
+  (if (and (derived-mode-p 'csharp-mode 'csharp-ts-mode)
+           (unity3d-project-p))
+      (progn
+        (save-buffer)
+        (unity3d-recompile))
+    (save-buffer)))
+
+;;;###autoload
+(defun unity3d-evil-write-all-and-recompile ()
+  "Save all buffers and recompile Unity when called from a Unity project."
+  (interactive)
+  (let ((in-unity (unity3d-project-p)))
+    (save-some-buffers t)
+    (when in-unity
+      (unity3d-recompile))))
+
+(with-eval-after-load 'evil
+  (when (and unity3d-enable-evil-ex-commands
+             (fboundp 'evil-ex-define-cmd))
+    (evil-ex-define-cmd "wr" #'unity3d-evil-write-and-recompile)
+    (evil-ex-define-cmd "war" #'unity3d-evil-write-all-and-recompile)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Roslyn LSP for Unity
+
+;; Roslyn supports workspace/diagnostic separately from per-buffer diagnostics.
+;; Keep result IDs per workspace so subsequent pulls are incremental.
+(defvar unity3d--roslyn-workspace-result-ids (make-hash-table :test 'eq))
+(defvar unity3d--roslyn-workspace-partial-requests (make-hash-table :test 'equal))
+(defvar unity3d--roslyn-workspace-request-counter 0)
+(defvar unity3d--roslyn-original-progress-function nil)
+(defvar unity3d--roslyn-workspace-last-pull-times (make-hash-table :test 'eq))
+(defvar unity3d--roslyn-workspace-refresh-timers (make-hash-table :test 'eq))
+
+(defun unity3d--roslyn-workspace-result-id-table (workspace)
+  "Return the per-URI diagnostic resultId table for WORKSPACE."
+  (or (gethash workspace unity3d--roslyn-workspace-result-ids)
+      (let ((table (make-hash-table :test 'equal)))
+        (puthash workspace table unity3d--roslyn-workspace-result-ids)
+        table)))
+
+(defun unity3d--roslyn-apply-workspace-diagnostic-report (workspace report)
+  "Ingest a single workspace diagnostic REPORT for WORKSPACE."
+  (let* ((uri (lsp-get report :uri))
+         (kind (lsp-get report :kind))
+         (result-id (lsp-get report :resultId))
+         (path (and uri (lsp--uri-to-path uri)))
+         (ids (unity3d--roslyn-workspace-result-id-table workspace)))
+    (when (and uri path)
+      (if result-id
+          (puthash uri result-id ids)
+        (remhash uri ids))
+      (when (equal kind "full")
+        (lsp-diagnostics--apply-pull-diagnostics
+         workspace path kind (lsp-get report :items))))))
+
+(defun unity3d--roslyn-apply-workspace-diagnostic-reports (workspace reports)
+  "Ingest a sequence of workspace diagnostic REPORTS for WORKSPACE."
+  (when reports
+    (seq-doseq (report reports)
+      (unity3d--roslyn-apply-workspace-diagnostic-report workspace report))))
+
+(defun unity3d--roslyn-workspace-diagnostics-pending-p (workspace)
+  "Return non-nil if WORKSPACE has an in-flight workspace/diagnostic request."
+  (let (pending)
+    (maphash (lambda (_token request-workspace)
+               (when (eq workspace request-workspace)
+                 (setq pending t)))
+             unity3d--roslyn-workspace-partial-requests)
+    pending))
+
+(defun unity3d-roslyn-pull-workspace-diagnostics (workspace)
+  "Asynchronously pull full-solution diagnostics for WORKSPACE."
+  (if (unity3d--roslyn-workspace-diagnostics-pending-p workspace)
+      (message "Roslyn workspace diagnostics are already updating")
+    (puthash workspace (float-time) unity3d--roslyn-workspace-last-pull-times)
+    (when-let* ((timer (gethash workspace unity3d--roslyn-workspace-refresh-timers)))
+      (cancel-timer timer)
+      (remhash workspace unity3d--roslyn-workspace-refresh-timers))
+    (let ((token (format "emacs-roslyn-workspace-%s-%d"
+                         (emacs-pid)
+                         (cl-incf unity3d--roslyn-workspace-request-counter))))
+      (puthash token workspace unity3d--roslyn-workspace-partial-requests)
+      (let ((lsp--cur-workspace workspace))
+        (let ((previous-result-ids nil)
+              (ids (unity3d--roslyn-workspace-result-id-table workspace)))
+          (maphash (lambda (uri result-id)
+                     (push (list :uri uri :value result-id) previous-result-ids))
+                   ids)
+          (lsp-request-async
+           "workspace/diagnostic"
+           (list :identifier "WorkspaceDocumentsAndProject"
+                 :previousResultIds (vconcat (nreverse previous-result-ids))
+                 :partialResultToken token)
+           (lambda (result)
+             (unity3d--roslyn-apply-workspace-diagnostic-reports
+              workspace (lsp-get result :items))
+             (remhash token unity3d--roslyn-workspace-partial-requests))
+           :mode 'detached
+           :error-handler
+           (lambda (err)
+             (remhash token unity3d--roslyn-workspace-partial-requests)
+             (message "Roslyn workspace diagnostics failed: %s"
+                      (or (lsp-get err :message) err)))))))))
+
+;;;###autoload
+(defun unity3d-roslyn-refresh-workspace-diagnostics ()
+  "Pull solution-wide diagnostics for active `roslyn-unity' workspaces."
+  (interactive)
+  (unless (fboundp 'lsp-workspaces)
+    (user-error "LSP mode is not loaded"))
+  (let ((workspaces
+         (seq-filter (lambda (workspace)
+                       (eq (lsp--client-server-id (lsp--workspace-client workspace))
+                           'roslyn-unity))
+                     (lsp-workspaces))))
+    (if workspaces
+        (mapc #'unity3d-roslyn-pull-workspace-diagnostics workspaces)
+      (user-error "No Roslyn workspace is active in this buffer"))))
+
+(defun unity3d--roslyn-handle-progress (workspace params)
+  "Apply Roslyn partial workspace diagnostic reports as each chunk arrives."
+  (let* ((token (lsp-get params :token))
+         (request-workspace (gethash token unity3d--roslyn-workspace-partial-requests)))
+    (if request-workspace
+        (unity3d--roslyn-apply-workspace-diagnostic-reports
+         request-workspace
+         (lsp-get (lsp-get params :value) :items))
+      (when unity3d--roslyn-original-progress-function
+        (funcall unity3d--roslyn-original-progress-function workspace params)))))
+
+(defun unity3d--roslyn-schedule-workspace-diagnostics (workspace)
+  "Coalesce Roslyn refresh requests and enforce a minimum pull interval."
+  (unless (gethash workspace unity3d--roslyn-workspace-refresh-timers)
+    (let* ((last-pull (gethash workspace unity3d--roslyn-workspace-last-pull-times))
+           (pending (unity3d--roslyn-workspace-diagnostics-pending-p workspace))
+           (delay (cond
+                   (pending unity3d-roslyn-workspace-refresh-min-interval)
+                   (last-pull
+                    (max 0.1 (- unity3d-roslyn-workspace-refresh-min-interval
+                                (- (float-time) last-pull))))
+                   (t 0.1)))
+           (timer (run-at-time
+                   delay nil
+                   (lambda (ws)
+                     (remhash ws unity3d--roslyn-workspace-refresh-timers)
+                     (if (unity3d--roslyn-workspace-diagnostics-pending-p ws)
+                         (unity3d--roslyn-schedule-workspace-diagnostics ws)
+                       (unity3d-roslyn-pull-workspace-diagnostics ws)))
+                   workspace)))
+      (puthash workspace timer unity3d--roslyn-workspace-refresh-timers))))
+
+(defun unity3d--roslyn-workspace-diagnostic-refresh (workspace _params)
+  "Schedule a throttled workspace diagnostic pass after a Roslyn refresh request."
+  (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
+            'roslyn-unity)
+    (unity3d--roslyn-schedule-workspace-diagnostics workspace))
+  nil)
+
+(defun unity3d--roslyn-after-initialize (workspace)
+  "Start initial workspace diagnostic pull after WORKSPACE initializes."
+  (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
+            'roslyn-unity)
+    (unity3d-roslyn-pull-workspace-diagnostics workspace)))
+
+(defun unity3d--roslyn-routine-project-ready-warning-p (workspace params)
+  "Return non-nil for Roslyn's routine project/workspace-ready warning."
+  (let* ((client (and workspace (lsp--workspace-client workspace)))
+         (server-id (and client (lsp--client-server-id client)))
+         (type (lsp-get params :type))
+         (msg (lsp-get params :message))
+         (case-fold-search t))
+    (and server-id
+         (string-match-p "roslyn" (symbol-name server-id))
+         (equal type 2)
+         (stringp msg)
+         (string-match-p "\\(?:project\\|workspace\\).*initializ.*complete" msg))))
+
+(defun unity3d--roslyn-handle-show-message (workspace params)
+  "Consume Roslyn project-ready messages and start workspace diagnostics."
+  (if (unity3d--roslyn-routine-project-ready-warning-p workspace params)
+      (progn
+        (unity3d-roslyn-pull-workspace-diagnostics workspace)
+        nil)
+    (lsp--window-show-message workspace params)))
+
+(defun unity3d--roslyn-handle-project-initialization-complete (workspace _params)
+  "Consume Roslyn project completion and start workspace diagnostics."
+  (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
+            'roslyn-unity)
+    (unity3d-roslyn-pull-workspace-diagnostics workspace))
+  nil)
+
+(defun unity3d--roslyn-suppress-project-ready-warning (original workspace params)
+  "Consume Roslyn project-ready messages and start workspace diagnostics."
+  (if (unity3d--roslyn-routine-project-ready-warning-p workspace params)
+      (progn
+        (unity3d-roslyn-pull-workspace-diagnostics workspace)
+        nil)
+    (funcall original workspace params)))
+
+(defun unity3d--roslyn-msbuild-environment ()
+  "Return MSBuild environment variables injecting Unity analyzers for Roslyn."
+  (let ((targets (and unity3d-unity-analyzer-targets
+                      (file-exists-p unity3d-unity-analyzer-targets)
+                      (expand-file-name unity3d-unity-analyzer-targets)))
+        (dll (and unity3d-unity-analyzer-dll
+                  (file-exists-p unity3d-unity-analyzer-dll)
+                  (expand-file-name unity3d-unity-analyzer-dll))))
+    (delq nil
+          (list (when targets
+                  (cons "CustomAfterMicrosoftCommonTargets" targets))
+                (when dll
+                  (cons "UNITY_ANALYZER_DLL" dll))))))
+
+(defun unity3d--lsp-semantic-tokens-range-only-p ()
+  "Return non-nil when this C# buffer has a range-only LSP token provider."
+  (and (derived-mode-p 'csharp-mode 'csharp-ts-mode)
+       (seq-some
+        (lambda (workspace)
+          (let ((provider
+                 (lsp-get (lsp--workspace-server-capabilities workspace)
+                          :semanticTokensProvider)))
+            (and (lsp-get provider :range)
+                 (not (lsp-get provider :full)))))
+        lsp--buffer-workspaces)))
+
+(defun unity3d--lsp-semantic-tokens-range-feature-a (original method &rest args)
+  "Let range-only C# providers satisfy `lsp-mode' full-token feature gate."
+  (let ((workspaces (apply original method args)))
+    (if (and (equal method "textDocument/semanticTokensFull")
+             (derived-mode-p 'csharp-mode 'csharp-ts-mode)
+             (null workspaces))
+        (funcall original "textDocument/semanticTokensRangeProvider")
+      workspaces)))
+
+(defun unity3d--lsp-semantic-tokens-range-update-a (original &rest args)
+  "Request the entire C# buffer from range-only semantic-token providers."
+  (if (unity3d--lsp-semantic-tokens-range-only-p)
+      (lsp--semantic-tokens-request (cons (point-min) (point-max)) t)
+    (apply original args)))
+
+(defun unity3d--lsp-semantic-tokens-range-response-a (original response)
+  "Cache range-only token responses without scheduling an unsupported full request."
+  (if (unity3d--lsp-semantic-tokens-range-only-p)
+      (progn
+        (cl-assert (plist-get lsp--semantic-tokens-cache :_region))
+        (lsp--semantic-tokens-putcache :response response))
+    (funcall original response)))
+
+(defun unity3d--setup-roslyn-lsp ()
+  "Register the `roslyn-unity' LSP client and range-token/diagnostic handlers."
+  (when unity3d-enable-roslyn-lsp
+    (advice-add 'lsp--find-workspaces-for :around
+                #'unity3d--lsp-semantic-tokens-range-feature-a)
+    (advice-add 'lsp-semantic-tokens--request-update :around
+                #'unity3d--lsp-semantic-tokens-range-update-a)
+    (advice-add 'lsp--semantic-tokens-ingest-range-response :around
+                #'unity3d--lsp-semantic-tokens-range-response-a)
+    (advice-add 'lsp--window-show-message :around
+                #'unity3d--roslyn-suppress-project-ready-warning)
+    (lsp-register-custom-settings
+     '(("csharp|background_analysis.dotnet_analyzer_diagnostics_scope" "openFiles")
+       ("csharp|background_analysis.dotnet_compiler_diagnostics_scope" "fullSolution")))
+    (unless (eq lsp-progress-function #'unity3d--roslyn-handle-progress)
+      (setq unity3d--roslyn-original-progress-function lsp-progress-function
+            lsp-progress-function #'unity3d--roslyn-handle-progress))
+    (let ((request-handlers (make-hash-table :test 'equal))
+          (notification-handlers (make-hash-table :test 'equal)))
+      (puthash "workspace/diagnostic/refresh"
+               #'unity3d--roslyn-workspace-diagnostic-refresh
+               request-handlers)
+      (puthash "window/showMessage"
+               #'unity3d--roslyn-handle-show-message
+               notification-handlers)
+      (puthash "workspace/projectInitializationComplete"
+               #'unity3d--roslyn-handle-project-initialization-complete
+               notification-handlers)
+      (lsp-register-client
+       (make-lsp-client
+        :new-connection
+        (lsp-stdio-connection
+         (lambda ()
+           (list unity3d-roslyn-language-server "--stdio" "--autoLoadProjects"))
+         (lambda ()
+           (and unity3d-roslyn-language-server
+                (or (file-executable-p unity3d-roslyn-language-server)
+                    (executable-find unity3d-roslyn-language-server)))))
+        :major-modes '(csharp-mode csharp-ts-mode)
+        :priority 10
+        :server-id 'roslyn-unity
+        :activation-fn (lsp-activate-on "csharp")
+        :environment-fn #'unity3d--roslyn-msbuild-environment
+        :initialized-fn #'unity3d--roslyn-after-initialize
+        :request-handlers request-handlers
+        :notification-handlers notification-handlers)))))
+
+(with-eval-after-load 'lsp-mode
+  (unity3d--setup-roslyn-lsp))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Dape Unity debugger
+
+(defun unity3d--setup-dape ()
+  "Register DotRush's Unity Mono debug adapter in `dape-configs'."
+  (when (and unity3d-enable-dape unity3d-dape-monodbg-path)
+    (setf (alist-get 'unity dape-configs)
+          `(modes (csharp-mode csharp-ts-mode)
+            ensure dape-ensure-command
+            command "dotnet"
+            command-args (,unity3d-dape-monodbg-path)
+            command-cwd dape-command-cwd
+            :currentDirectory dape-cwd
+            :type "unity"
+            :request "attach"))))
+
+(with-eval-after-load 'dape
+  (unity3d--setup-dape))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Keymap & minor mode
+
 (defvar unity3d-mode-map (make-sparse-keymap)
   "Keymap for `unity3d-mode'.")
 
 (defvar unity3d--command-map (make-sparse-keymap)
   "Prefix keymap for Unity3D commands.")
 
+(defvar unity3d--bound-command-prefix nil
+  "Previously bound `unity3d-command-prefix' in `unity3d-mode-map'.")
+
 (defun unity3d--refresh-mode-map ()
   "Rebuild Unity3D keymaps using `unity3d-command-prefix'."
-  (setq unity3d-mode-map (make-sparse-keymap)
-        unity3d--command-map (make-sparse-keymap))
+  (when unity3d--bound-command-prefix
+    (define-key unity3d-mode-map unity3d--bound-command-prefix nil))
+  (setcdr unity3d--command-map nil)
   (define-key unity3d--command-map unity3d-find-doc-key #'unity3d-find-doc)
   (define-key unity3d--command-map unity3d-find-cs-reference-key
     #'unity3d-find-cs-reference)
+  (define-key unity3d--command-map (kbd "r") #'unity3d-recompile)
+  (define-key unity3d--command-map (kbd "e") #'unity3d-check-script-errors)
+  (define-key unity3d--command-map (kbd "p") #'unity3d-toggle-play)
+  (define-key unity3d--command-map (kbd "a") #'unity3d-toggle-pause)
+  (define-key unity3d--command-map (kbd "s") #'unity3d-open-scene)
+  (define-key unity3d--command-map (kbd "n") #'unity3d-new-scene)
+  (define-key unity3d--command-map (kbd "D")
+    #'unity3d-roslyn-refresh-workspace-diagnostics)
   (define-key unity3d-mode-map unity3d-command-prefix unity3d--command-map)
+  (setq unity3d--bound-command-prefix unity3d-command-prefix)
   (define-key unity3d-mode-map (kbd "<C-M-=>") #'unity3d-find-cs-reference)
   (define-key unity3d-mode-map (kbd "<C-return>") #'unity3d-search-doc)
   (define-key unity3d-mode-map (kbd "M-o") #'switch-to-prev-buffer)
@@ -616,31 +1141,47 @@ in Dired."
 
 (unity3d--refresh-mode-map)
 
+;;;###autoload
 (define-minor-mode unity3d-mode
   "Toggle unity3d mode."
   :init-value nil
   :global nil
   :lighter " unity3d"
-  :keymap 'unity3d-mode-map
+  :keymap unity3d-mode-map
   :group 'unity3d)
+
+;;;###autoload
+(defun unity3d-maybe-enable-mode ()
+  "Enable `unity3d-mode' in Unity project buffers and disable it elsewhere."
+  (when unity3d-auto-enable
+    (let ((enable (or (and (unity3d--emacs-project-root) t)
+                      (and (unity3d--inside-reference-dir-p default-directory) t))))
+      (unless (eq (not (null unity3d-mode)) enable)
+        (unity3d-mode (if enable 1 -1))))))
 
 (add-hook 'unity3d-mode-hook
           (lambda ()
             (if unity3d-mode
                 (progn
                   (unity3d-detect-current-project)
-                  (define-key dired-mode-map (kbd "M-o") 'unity3d-dired-open-marked-files))
-              (setq unity3d-current-project nil)
+                  (define-key dired-mode-map (kbd "M-o") #'unity3d-dired-open-marked-files))
+              (unless (unity3d--emacs-project-root)
+                (setq unity3d-current-project nil))
               (define-key dired-mode-map (kbd "M-o") nil))))
 
 (add-hook 'find-file-hook #'unity3d-detect-current-project)
+(add-hook 'find-file-hook #'unity3d-maybe-enable-mode)
 (add-hook 'dired-mode-hook #'unity3d-detect-current-project)
+(add-hook 'dired-mode-hook #'unity3d-maybe-enable-mode)
 (add-hook 'projectile-after-switch-project-hook #'unity3d-detect-current-project)
+(add-hook 'projectile-after-switch-project-hook #'unity3d-maybe-enable-mode)
 (when (boundp 'window-buffer-change-functions)
   (add-hook 'window-buffer-change-functions #'unity3d--on-buffer-change))
 (when (boundp 'window-selection-change-functions)
   (add-hook 'window-selection-change-functions #'unity3d--on-buffer-change))
 
-(ignore-errors (unity3d-detect-current-project))
+(ignore-errors
+  (unity3d-detect-current-project)
+  (unity3d-maybe-enable-mode))
 
 (provide 'unity3d)

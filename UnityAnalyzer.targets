@@ -1,0 +1,7 @@
+<Project>
+  <!-- MSBuild imports this through CustomAfterMicrosoftCommonTargets for Roslyn LSP
+       workspaces. Keep it limited to generated Unity projects. -->
+  <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)/ProjectSettings/ProjectVersion.txt') and '$(UNITY_ANALYZER_DLL)' != '' and Exists('$(UNITY_ANALYZER_DLL)')">
+    <Analyzer Include="$(UNITY_ANALYZER_DLL)" />
+  </ItemGroup>
+</Project>

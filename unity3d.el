@@ -25,10 +25,12 @@
 (declare-function lsp--window-show-message "lsp-mode" (workspace params))
 (declare-function lsp--workspace-client "lsp-mode" (workspace))
 (declare-function lsp--workspace-diagnostics "lsp-mode" (workspace))
+(declare-function lsp--workspace-buffers "lsp-mode" (workspace))
 (declare-function lsp--workspace-print "lsp-mode" (workspace))
 (declare-function lsp--workspace-server-capabilities "lsp-mode" (workspace))
 (declare-function lsp-activate-on "lsp-mode" (&rest languages))
 (declare-function lsp-diagnostics--apply-pull-diagnostics "lsp-diagnostics" (workspace path kind items))
+(declare-function lsp-diagnostics--request-pull-diagnostics "lsp-mode" (workspace))
 (declare-function lsp-get "lsp-protocol" (from key))
 (declare-function lsp-register-client "lsp-mode" (client))
 (declare-function lsp-register-custom-settings "lsp-mode" (settings))
@@ -1153,43 +1155,62 @@ exits. Signals an error if the current window manager is not Hyprland."
              unity3d--roslyn-workspace-partial-requests)
     pending))
 
+(defun unity3d--roslyn-request-open-buffer-diagnostics (workspace)
+  "Request pull diagnostics for every open document in WORKSPACE."
+  (dolist (buffer (lsp--workspace-buffers workspace))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when (buffer-file-name)
+          (let ((lsp--cur-workspace workspace))
+            (lsp-diagnostics--request-pull-diagnostics workspace)))))))
+
+(defun unity3d--roslyn-diagnostics-request-a (original workspace)
+  "Defer Roslyn document diagnostics until project initialization completes."
+  (if (and (eq (lsp--client-server-id (lsp--workspace-client workspace))
+               'roslyn-unity)
+           (gethash workspace unity3d--roslyn-initializing-workspaces))
+      nil
+    (funcall original workspace)))
+
 (defun unity3d-roslyn-pull-workspace-diagnostics (workspace)
-  "Asynchronously pull full-solution diagnostics for WORKSPACE."
-  (if (unity3d--roslyn-workspace-diagnostics-pending-p workspace)
-      (message "Roslyn workspace diagnostics are already updating")
-    (puthash workspace (float-time) unity3d--roslyn-workspace-last-pull-times)
-    (when-let* ((timer (gethash workspace unity3d--roslyn-workspace-refresh-timers)))
-      (cancel-timer timer)
-      (remhash workspace unity3d--roslyn-workspace-refresh-timers))
-    (let ((token (format "emacs-roslyn-workspace-%s-%d"
-                         (emacs-pid)
-                         (cl-incf unity3d--roslyn-workspace-request-counter))))
-      (puthash token workspace unity3d--roslyn-workspace-partial-requests)
-      (let ((lsp--cur-workspace workspace))
-        (let ((previous-result-ids nil)
-              (ids (unity3d--roslyn-workspace-result-id-table workspace)))
-          (maphash (lambda (uri result-id)
-                     (push (list :uri uri :value result-id) previous-result-ids))
-                   ids)
-          (lsp-request-async
-           "workspace/diagnostic"
-           (list :identifier "WorkspaceDocumentsAndProject"
-                 :previousResultIds (vconcat (nreverse previous-result-ids))
-                 :partialResultToken token)
-           (lambda (result)
-             (unity3d--roslyn-apply-workspace-diagnostic-reports
-              workspace (lsp-get result :items))
-             (remhash token unity3d--roslyn-workspace-partial-requests))
-           :mode 'detached
-           :error-handler
-           (lambda (err)
-             (remhash token unity3d--roslyn-workspace-partial-requests)
-             (message "Roslyn workspace diagnostics failed: %s"
-                      (or (lsp-get err :message) err)))))))))
+  "Refresh document and workspace diagnostics for WORKSPACE."
+  (unless (gethash workspace unity3d--roslyn-initializing-workspaces)
+    (unity3d--roslyn-request-open-buffer-diagnostics workspace)
+    (if (unity3d--roslyn-workspace-diagnostics-pending-p workspace)
+        (message "Roslyn workspace diagnostics are already updating")
+      (puthash workspace (float-time) unity3d--roslyn-workspace-last-pull-times)
+      (when-let* ((timer (gethash workspace unity3d--roslyn-workspace-refresh-timers)))
+        (cancel-timer timer)
+        (remhash workspace unity3d--roslyn-workspace-refresh-timers))
+      (let ((token (format "emacs-roslyn-workspace-%s-%d"
+                           (emacs-pid)
+                           (cl-incf unity3d--roslyn-workspace-request-counter))))
+        (puthash token workspace unity3d--roslyn-workspace-partial-requests)
+        (let ((lsp--cur-workspace workspace))
+          (let ((previous-result-ids nil)
+                (ids (unity3d--roslyn-workspace-result-id-table workspace)))
+            (maphash (lambda (uri result-id)
+                       (push (list :uri uri :value result-id) previous-result-ids))
+                     ids)
+            (lsp-request-async
+             "workspace/diagnostic"
+             (list :identifier "WorkspaceDocumentsAndProject"
+                   :previousResultIds (vconcat (nreverse previous-result-ids))
+                   :partialResultToken token)
+             (lambda (result)
+               (unity3d--roslyn-apply-workspace-diagnostic-reports
+                workspace (lsp-get result :items))
+               (remhash token unity3d--roslyn-workspace-partial-requests))
+             :mode 'detached
+             :error-handler
+             (lambda (err)
+               (remhash token unity3d--roslyn-workspace-partial-requests)
+               (message "Roslyn workspace diagnostics failed: %s"
+                        (or (lsp-get err :message) err))))))))))
 
 ;;;###autoload
 (defun unity3d-roslyn-refresh-workspace-diagnostics ()
-  "Pull solution-wide diagnostics for active `roslyn-unity' workspaces."
+  "Refresh diagnostics for active `roslyn-unity' workspaces."
   (interactive)
   (unless (fboundp 'lsp-workspaces)
     (user-error "LSP mode is not loaded"))
@@ -1202,16 +1223,65 @@ exits. Signals an error if the current window manager is not Hyprland."
         (mapc #'unity3d-roslyn-pull-workspace-diagnostics workspaces)
       (user-error "No Roslyn workspace is active in this buffer"))))
 
+(defun unity3d--roslyn-lsp-object-p (object)
+  "Return non-nil if OBJECT is an LSP hash table or plist."
+  (or (hash-table-p object)
+      (and (listp object)
+           (or (null object) (keywordp (car object))))))
+
+(defun unity3d--roslyn-progress-validation-error (params)
+  "Return a reason when Roslyn work-done progress PARAMS are malformed."
+  (if (not (unity3d--roslyn-lsp-object-p params))
+      "progress parameters are not an object"
+    (let* ((token (lsp-get params :token))
+           (value (lsp-get params :value)))
+      (cond
+       ((not (or (stringp token) (integerp token)))
+        "missing or invalid progress token")
+       ((not (unity3d--roslyn-lsp-object-p value))
+        "progress value is not an object")
+       (t
+        (let ((kind (lsp-get value :kind))
+              (title (lsp-get value :title))
+              (message (lsp-get value :message))
+              (percentage (lsp-get value :percentage)))
+          (cond
+           ((not (member kind '("begin" "report" "end")))
+            "missing or invalid progress kind")
+           ((and (equal kind "begin") (not (stringp title)))
+            "begin progress has no string title")
+           ((and message (not (stringp message)))
+            "progress message is not a string")
+           ((and percentage (not (numberp percentage)))
+            "progress percentage is not numeric"))))))))
+
 (defun unity3d--roslyn-handle-progress (workspace params)
-  "Apply Roslyn partial workspace diagnostic reports as each chunk arrives."
-  (let* ((token (lsp-get params :token))
-         (request-workspace (gethash token unity3d--roslyn-workspace-partial-requests)))
-    (if request-workspace
-        (unity3d--roslyn-apply-workspace-diagnostic-reports
-         request-workspace
-         (lsp-get (lsp-get params :value) :items))
-      (when unity3d--roslyn-original-progress-function
-        (funcall unity3d--roslyn-original-progress-function workspace params)))))
+  "Apply Roslyn partial reports and safely handle work-done progress."
+  (let* ((roslyn-p (and workspace
+                        (eq (lsp--client-server-id (lsp--workspace-client workspace))
+                            'roslyn-unity)))
+         (token (and (unity3d--roslyn-lsp-object-p params)
+                     (lsp-get params :token)))
+         (request-workspace (gethash token unity3d--roslyn-workspace-partial-requests))
+         (progress-error
+          (and roslyn-p (unity3d--roslyn-progress-validation-error params))))
+    (cond
+     (request-workspace
+      (let* ((value (lsp-get params :value))
+             (reports (and (unity3d--roslyn-lsp-object-p value)
+                           (lsp-get value :items))))
+        (if (or (null reports) (listp reports) (vectorp reports))
+            (unity3d--roslyn-apply-workspace-diagnostic-reports
+             request-workspace reports)
+          (display-warning 'unity3d
+                           "Ignoring malformed Roslyn workspace diagnostic progress"))))
+     (progress-error
+      (display-warning
+       'unity3d
+       (format "Ignoring malformed Roslyn progress notification: %s"
+               progress-error)))
+     (unity3d--roslyn-original-progress-function
+      (funcall unity3d--roslyn-original-progress-function workspace params)))))
 
 (defun unity3d--roslyn-handle-log-message (workspace params)
   "Echo initialization warnings and safely log other Roslyn messages."
@@ -1255,11 +1325,10 @@ exits. Signals an error if the current window manager is not Hyprland."
   nil)
 
 (defun unity3d--roslyn-after-initialize (workspace)
-  "Start initial workspace diagnostic pull after WORKSPACE initializes."
+  "Mark WORKSPACE as initializing until Roslyn finishes project loading."
   (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
             'roslyn-unity)
-    (puthash workspace t unity3d--roslyn-initializing-workspaces)
-    (unity3d-roslyn-pull-workspace-diagnostics workspace)))
+    (puthash workspace t unity3d--roslyn-initializing-workspaces)))
 
 (defun unity3d--roslyn-routine-project-ready-warning-p (workspace params)
   "Return non-nil for Roslyn's routine project/workspace-ready warning."
@@ -1286,10 +1355,12 @@ exits. Signals an error if the current window manager is not Hyprland."
       (when (stringp text)
         (message "%s" text))
       (when project-ready
+        (remhash workspace unity3d--roslyn-initializing-workspaces)
         (unity3d-roslyn-pull-workspace-diagnostics workspace)))
      (project-ready
       (when (stringp text)
         (message "%s" text))
+      (remhash workspace unity3d--roslyn-initializing-workspaces)
       (unity3d-roslyn-pull-workspace-diagnostics workspace))
      (t
       (lsp--window-show-message workspace params)))))
@@ -1315,6 +1386,7 @@ exits. Signals an error if the current window manager is not Hyprland."
         (when-let* ((text (lsp-get params :message)))
           (when (stringp text)
             (message "%s" text)))
+        (remhash workspace unity3d--roslyn-initializing-workspaces)
         (unity3d-roslyn-pull-workspace-diagnostics workspace)
         nil)
     (funcall original workspace params)))
@@ -1373,6 +1445,8 @@ exits. Signals an error if the current window manager is not Hyprland."
   (when unity3d-enable-roslyn-lsp
     (advice-add 'lsp--find-workspaces-for :around
                 #'unity3d--lsp-semantic-tokens-range-feature-a)
+    (advice-add 'lsp-diagnostics--request-pull-diagnostics :around
+                #'unity3d--roslyn-diagnostics-request-a)
     (advice-add 'lsp-semantic-tokens--request-update :around
                 #'unity3d--lsp-semantic-tokens-range-update-a)
     (advice-add 'lsp--semantic-tokens-ingest-range-response :around

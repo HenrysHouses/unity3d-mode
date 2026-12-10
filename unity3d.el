@@ -950,25 +950,25 @@ exits. Signals an error if the current window manager is not Hyprland."
   (let ((root (unity3d--emacs-project-root)))
     (unless root
       (user-error "Only available in a Unity project"))
-    (let ((trimmed-root (directory-file-name (expand-file-name root))))
-      (if (unity3d--unity-playing-p trimmed-root)
-          (message "Unity is already in Play mode")
-        (let* ((project-name (file-name-nondirectory trimmed-root))
-               (emacs-address (alist-get 'address (unity3d--hyprland-json "activewindow")))
-               (unity-address (unity3d--hyprland-find-unity-window project-name)))
-          (unless unity-address
-            (user-error "No Unity Hyprland window found for project %s" project-name))
-          (unity3d--stop-play-watch)
-          (unity3d--hyprland-focus-address unity-address)
-          (unity3d-cli-command
-           "command" "script eval" "--code"
-           "return UnityEditor.EditorApplication.isPlaying = true;")
-          (setq unity3d--play-watch-saw-playing nil
-                unity3d--play-watch-start-time (float-time)
-                unity3d--play-watch-timer
-                (run-with-timer 0.75 0.75
-                                #'unity3d--poll-play-mode-exit
-                                trimmed-root emacs-address)))))))
+    (let* ((trimmed-root (directory-file-name (expand-file-name root)))
+           (already-playing (unity3d--unity-playing-p trimmed-root))
+           (project-name (file-name-nondirectory trimmed-root))
+           (emacs-address (alist-get 'address (unity3d--hyprland-json "activewindow")))
+           (unity-address (unity3d--hyprland-find-unity-window project-name)))
+      (unless unity-address
+        (user-error "No Unity Hyprland window found for project %s" project-name))
+      (unity3d--stop-play-watch)
+      (unity3d--hyprland-focus-address unity-address)
+      (unless already-playing
+        (unity3d-cli-command
+         "command" "script eval" "--code"
+         "return UnityEditor.EditorApplication.isPlaying = true;"))
+      (setq unity3d--play-watch-saw-playing already-playing
+            unity3d--play-watch-start-time (float-time)
+            unity3d--play-watch-timer
+            (run-with-timer 0.75 0.75
+                            #'unity3d--poll-play-mode-exit
+                            trimmed-root emacs-address)))))
 
 ;;;###autoload
 (defun unity3d-open-scene ()

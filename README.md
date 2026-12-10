@@ -105,7 +105,7 @@ The expected file is
 the archive beside it; the debugger may need them. The default path is based on
 Doom's `doom-emacs-dir` (or `user-emacs-directory` outside Doom). If you extract
 the bundle elsewhere, set `unity3d-dape-monodbg-path` to the full path of
-`monodbg.dll`. Debugging also requires `dape` and the `dotnet` executable on
+`monodbg.dll`. Debugging also requires the `dape` package to be enabled and the `dotnet` executable on
 `PATH`.
 
 ## Optional integrations

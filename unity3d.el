@@ -17,12 +17,15 @@
 
 (declare-function evil-ex-define-cmd "evil-ex" (cmd function))
 (declare-function lsp--client-server-id "lsp-mode" (client))
+(declare-function lsp--info "lsp-mode" (format-string &rest args))
 (declare-function lsp--semantic-tokens-putcache "lsp-semantic-tokens" (&rest args))
 (declare-function lsp--semantic-tokens-request "lsp-semantic-tokens" (region &optional no-check))
 (declare-function lsp--uri-to-path "lsp-mode" (uri))
+(declare-function lsp--window-log-message "lsp-mode" (workspace params))
 (declare-function lsp--window-show-message "lsp-mode" (workspace params))
 (declare-function lsp--workspace-client "lsp-mode" (workspace))
 (declare-function lsp--workspace-diagnostics "lsp-mode" (workspace))
+(declare-function lsp--workspace-print "lsp-mode" (workspace))
 (declare-function lsp--workspace-server-capabilities "lsp-mode" (workspace))
 (declare-function lsp-activate-on "lsp-mode" (&rest languages))
 (declare-function lsp-diagnostics--apply-pull-diagnostics "lsp-diagnostics" (workspace path kind items))
@@ -1111,6 +1114,7 @@ exits. Signals an error if the current window manager is not Hyprland."
 (defvar unity3d--roslyn-original-progress-function nil)
 (defvar unity3d--roslyn-workspace-last-pull-times (make-hash-table :test 'eq))
 (defvar unity3d--roslyn-workspace-refresh-timers (make-hash-table :test 'eq))
+(defvar unity3d--roslyn-initializing-workspaces (make-hash-table :test 'eq))
 
 (defun unity3d--roslyn-workspace-result-id-table (workspace)
   "Return the per-URI diagnostic resultId table for WORKSPACE."
@@ -1209,6 +1213,19 @@ exits. Signals an error if the current window manager is not Hyprland."
       (when unity3d--roslyn-original-progress-function
         (funcall unity3d--roslyn-original-progress-function workspace params)))))
 
+(defun unity3d--roslyn-handle-log-message (workspace params)
+  "Echo initialization warnings and safely log other Roslyn messages."
+  (let ((text (lsp-get params :message))
+        (type (lsp-get params :type)))
+    (cond
+     ((and (gethash workspace unity3d--roslyn-initializing-workspaces)
+           (equal type 2))
+      (when (stringp text)
+        (message "%s" text)))
+     ((stringp text)
+      (lsp--window-log-message workspace params))
+     (t nil))))
+
 (defun unity3d--roslyn-schedule-workspace-diagnostics (workspace)
   "Coalesce Roslyn refresh requests and enforce a minimum pull interval."
   (unless (gethash workspace unity3d--roslyn-workspace-refresh-timers)
@@ -1241,6 +1258,7 @@ exits. Signals an error if the current window manager is not Hyprland."
   "Start initial workspace diagnostic pull after WORKSPACE initializes."
   (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
             'roslyn-unity)
+    (puthash workspace t unity3d--roslyn-initializing-workspaces)
     (unity3d-roslyn-pull-workspace-diagnostics workspace)))
 
 (defun unity3d--roslyn-routine-project-ready-warning-p (workspace params)
@@ -1257,24 +1275,42 @@ exits. Signals an error if the current window manager is not Hyprland."
          (string-match-p "\\(?:project\\|workspace\\).*initializ.*complete" msg))))
 
 (defun unity3d--roslyn-handle-show-message (workspace params)
-  "Consume Roslyn project-ready messages and start workspace diagnostics."
-  (if (unity3d--roslyn-routine-project-ready-warning-p workspace params)
-      (progn
-        (unity3d-roslyn-pull-workspace-diagnostics workspace)
-        nil)
-    (lsp--window-show-message workspace params)))
+  "Echo initialization warnings and refresh diagnostics when projects are ready."
+  (let ((project-ready
+         (unity3d--roslyn-routine-project-ready-warning-p workspace params))
+        (text (lsp-get params :message))
+        (type (lsp-get params :type)))
+    (cond
+     ((and (gethash workspace unity3d--roslyn-initializing-workspaces)
+           (equal type 2))
+      (when (stringp text)
+        (message "%s" text))
+      (when project-ready
+        (unity3d-roslyn-pull-workspace-diagnostics workspace)))
+     (project-ready
+      (when (stringp text)
+        (message "%s" text))
+      (unity3d-roslyn-pull-workspace-diagnostics workspace))
+     (t
+      (lsp--window-show-message workspace params)))))
 
 (defun unity3d--roslyn-handle-project-initialization-complete (workspace _params)
-  "Consume Roslyn project completion and start workspace diagnostics."
+  "Echo Roslyn project completion and start workspace diagnostics."
   (when (eq (lsp--client-server-id (lsp--workspace-client workspace))
             'roslyn-unity)
+    (remhash workspace unity3d--roslyn-initializing-workspaces)
+    (lsp--info "%s: Project initialized successfully."
+               (lsp--workspace-print workspace))
     (unity3d-roslyn-pull-workspace-diagnostics workspace))
   nil)
 
-(defun unity3d--roslyn-suppress-project-ready-warning (original workspace params)
-  "Consume Roslyn project-ready messages and start workspace diagnostics."
+(defun unity3d--roslyn-project-ready-message-a (original workspace params)
+  "Echo Roslyn project-ready messages and start workspace diagnostics."
   (if (unity3d--roslyn-routine-project-ready-warning-p workspace params)
       (progn
+        (when-let* ((text (lsp-get params :message)))
+          (when (stringp text)
+            (message "%s" text)))
         (unity3d-roslyn-pull-workspace-diagnostics workspace)
         nil)
     (funcall original workspace params)))
@@ -1338,7 +1374,7 @@ exits. Signals an error if the current window manager is not Hyprland."
     (advice-add 'lsp--semantic-tokens-ingest-range-response :around
                 #'unity3d--lsp-semantic-tokens-range-response-a)
     (advice-add 'lsp--window-show-message :around
-                #'unity3d--roslyn-suppress-project-ready-warning)
+                #'unity3d--roslyn-project-ready-message-a)
     (lsp-register-custom-settings
      '(("csharp|background_analysis.dotnet_analyzer_diagnostics_scope" "openFiles")
        ("csharp|background_analysis.dotnet_compiler_diagnostics_scope" "fullSolution")))
@@ -1352,6 +1388,9 @@ exits. Signals an error if the current window manager is not Hyprland."
                request-handlers)
       (puthash "window/showMessage"
                #'unity3d--roslyn-handle-show-message
+               notification-handlers)
+      (puthash "window/logMessage"
+               #'unity3d--roslyn-handle-log-message
                notification-handlers)
       (puthash "workspace/projectInitializationComplete"
                #'unity3d--roslyn-handle-project-initialization-complete

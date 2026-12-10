@@ -808,15 +808,20 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
                          :null-object nil
                          :false-object :false))))
 
+(defun unity3d--hyprland-dispatch-focus (target)
+  "Dispatch Hyprland Lua focus for TARGET window selector, returning exit code."
+  (call-process "hyprctl" nil t nil
+                "dispatch"
+                (format "hl.dsp.focus({ window = '%s' })" target)))
+
 (defun unity3d--hyprland-focus-address (address)
   "Focus the Hyprland window with ADDRESS."
   (when (and address (not (string-empty-p address)))
     (with-temp-buffer
-      (let ((exit-code (call-process "hyprctl" nil t nil
-                                     "dispatch" "focuswindow"
-                                     (format "address:%s" address))))
+      (let ((exit-code (unity3d--hyprland-dispatch-focus
+                        (format "address:%s" address))))
         (unless (zerop exit-code)
-          (user-error "hyprctl focuswindow %s failed: %s"
+          (user-error "Hyprland focus %s failed: %s"
                       address (string-trim (buffer-string))))))))
 
 (defun unity3d--hyprland-focus-emacs (&optional address)
@@ -825,13 +830,10 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
                     (format "address:%s" address)
                   (format "pid:%d" (emacs-pid)))))
     (with-temp-buffer
-      (let ((exit-code (call-process "hyprctl" nil t nil
-                                     "dispatch" "focuswindow" target)))
+      (let ((exit-code (unity3d--hyprland-dispatch-focus target)))
         (when (and (not (zerop exit-code))
                    (string-prefix-p "address:" target))
-          (call-process "hyprctl" nil nil nil
-                        "dispatch" "focuswindow"
-                        (format "pid:%d" (emacs-pid))))))))
+          (unity3d--hyprland-dispatch-focus (format "pid:%d" (emacs-pid))))))))
 
 (defun unity3d--hyprland-find-unity-window (project-name)
   "Find the Unity Hyprland client address for PROJECT-NAME.

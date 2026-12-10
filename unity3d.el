@@ -811,8 +811,8 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
 (defun unity3d--hyprland-dispatch-focus (target)
   "Dispatch Hyprland Lua focus for TARGET window selector, returning exit code."
   (call-process "hyprctl" nil t nil
-                "dispatch"
-                (format "hl.dsp.focus({ window = '%s' })" target)))
+                "eval"
+                (format "hl.dispatch(hl.dsp.focus({ window = '%s' }))" target)))
 
 (defun unity3d--hyprland-focus-address (address)
   "Focus the Hyprland window with ADDRESS."

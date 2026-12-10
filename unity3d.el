@@ -1304,6 +1304,10 @@ exits. Signals an error if the current window manager is not Hyprland."
     (unity3d-roslyn-pull-workspace-diagnostics workspace))
   nil)
 
+(defun unity3d--roslyn-ignore-project-configuration-telemetry (_workspace _params)
+  "Ignore Roslyn's project configuration telemetry notification."
+  nil)
+
 (defun unity3d--roslyn-project-ready-message-a (original workspace params)
   "Echo Roslyn project-ready messages and start workspace diagnostics."
   (if (unity3d--roslyn-routine-project-ready-warning-p workspace params)
@@ -1394,6 +1398,9 @@ exits. Signals an error if the current window manager is not Hyprland."
                notification-handlers)
       (puthash "workspace/projectInitializationComplete"
                #'unity3d--roslyn-handle-project-initialization-complete
+               notification-handlers)
+      (puthash "workspace/projectConfigurationTelemetry"
+               #'unity3d--roslyn-ignore-project-configuration-telemetry
                notification-handlers)
       (lsp-register-client
        (make-lsp-client

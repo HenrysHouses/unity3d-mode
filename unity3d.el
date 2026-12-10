@@ -79,7 +79,7 @@ When nil, Unity projects are discovered as direct subdirectories of
   :group 'unity3d)
 
 (defcustom unity3d-documentation-folder
-  (file-name-as-directory (expand-file-name "documents/unity" (unity3d--home-dir)))
+  (file-name-as-directory (expand-file-name "Documents/unity" (unity3d--home-dir)))
   "Root folder containing versioned Unity3D local documentation directories."
   :type 'directory
   :group 'unity3d)

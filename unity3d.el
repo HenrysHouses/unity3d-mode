@@ -866,11 +866,14 @@ Returns `playing', `stopped', or `unknown'."
                                         :array-type 'list
                                         :null-object nil
                                         :false-object :false))
-             (data (alist-get 'data parsed))
+             (data (if (listp parsed)
+                       (alist-get 'data parsed)
+                     parsed))
              (val (cond
                    ((and (listp data) (assq 'result data)) (alist-get 'result data))
                    ((and (listp data) (assq 'value data)) (alist-get 'value data))
-                   ((assq 'result parsed) (alist-get 'result parsed))
+                   ((and (listp parsed) (assq 'result parsed))
+                    (alist-get 'result parsed))
                    (t data))))
         (cond
          ((eq val t) 'playing)

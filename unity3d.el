@@ -785,6 +785,35 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
     (unity3d-cli-command "command" "scene create" "--path" path "--template" "default")))
 
 ;;;###autoload
+(defun unity3d-open-editor (&optional project-dir)
+  "Open the Unity Editor for PROJECT-DIR or the active Unity project."
+  (interactive
+   (list (when current-prefix-arg
+           (read-directory-name "Unity project: " unity3d-project-root nil t))))
+  (unless (executable-find unity3d-cli-executable)
+    (user-error "Unity CLI executable not found: %s" unity3d-cli-executable))
+  (let ((root (or project-dir
+                  (unity3d--emacs-project-root)
+                  (unity3d-current-project-dir t))))
+    (unless (unity3d--unity-project-root-p root)
+      (user-error "Not a Unity project: %s" (or root default-directory)))
+    (let* ((trimmed-root (directory-file-name (expand-file-name root)))
+           (default-directory (file-name-as-directory trimmed-root))
+           (process-environment (cons (concat "UNITY_PROJECT_PATH=" trimmed-root)
+                                      process-environment)))
+      (with-temp-buffer
+        (let* ((exit-code (call-process unity3d-cli-executable nil t nil "open" trimmed-root))
+               (output (string-trim (buffer-string))))
+          (if (zerop exit-code)
+              (message "%s" (if (string-empty-p output)
+                                (format "Opening Unity Editor for %s" trimmed-root)
+                              output))
+            (user-error "Unity CLI failed: %s"
+                        (if (string-empty-p output)
+                            (format "exit %d" exit-code)
+                          output))))))))
+
+;;;###autoload
 (defun unity3d-evil-write-and-recompile ()
   "Save the current buffer and recompile Unity if it is a Unity C# buffer."
   (interactive)
@@ -1133,6 +1162,7 @@ Output is sent to the echo area / `*Messages*' without opening a buffer pane."
   (define-key unity3d--command-map (kbd "a") #'unity3d-toggle-pause)
   (define-key unity3d--command-map (kbd "s") #'unity3d-open-scene)
   (define-key unity3d--command-map (kbd "n") #'unity3d-new-scene)
+  (define-key unity3d--command-map (kbd "o") #'unity3d-open-editor)
   (define-key unity3d--command-map (kbd "D")
     #'unity3d-roslyn-refresh-workspace-diagnostics)
   (define-key unity3d-mode-map unity3d-command-prefix unity3d--command-map)

@@ -38,6 +38,8 @@
 (declare-function lsp-stdio-connection "lsp-mode" (command &optional test-command))
 (declare-function lsp-workspaces "lsp-mode" ())
 (declare-function make-lsp-client "lsp-mode" (&rest args))
+(declare-function quickfixlist-lsp-diagnostics "quickfixlist-mode"
+  (&optional all-workspaces))
 
 (defun unity3d--home-dir ()
   "Return the user's home directory from $HOME."
@@ -1209,6 +1211,19 @@ exits. Signals an error if the current window manager is not Hyprland."
         (mapc #'unity3d-roslyn-pull-workspace-diagnostics workspaces)
       (user-error "No Roslyn workspace is active in this buffer"))))
 
+;;;###autoload
+(defun unity3d-quickfixlist-diagnostics ()
+  "Show diagnostics from the current LSP workspace in quickfixlist-mode."
+  (interactive)
+  (let ((quickfixlist-directory
+         (expand-file-name "../quickfixlist-mode" unity3d--package-dir)))
+    (when (file-exists-p
+           (expand-file-name "quickfixlist-mode.el" quickfixlist-directory))
+      (add-to-list 'load-path quickfixlist-directory)))
+  (unless (require 'quickfixlist-mode nil t)
+    (user-error "Install quickfixlist-mode or add its directory to `load-path'"))
+  (quickfixlist-lsp-diagnostics))
+
 (defun unity3d--roslyn-lsp-object-p (object)
   "Return non-nil if OBJECT is an LSP hash table or plist."
   (or (hash-table-p object)
@@ -1533,6 +1548,8 @@ exits. Signals an error if the current window manager is not Hyprland."
   (define-key unity3d--command-map (kbd "o") #'unity3d-open-editor)
   (define-key unity3d--command-map (kbd "D")
     #'unity3d-roslyn-refresh-workspace-diagnostics)
+  (define-key unity3d--command-map (kbd "l")
+    #'unity3d-quickfixlist-diagnostics)
   (define-key unity3d-mode-map unity3d-command-prefix unity3d--command-map)
   (setq unity3d--bound-command-prefix unity3d-command-prefix)
   (define-key unity3d-mode-map (kbd "C-b") #'switch-to-prev-buffer)

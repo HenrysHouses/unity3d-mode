@@ -113,3 +113,8 @@ the bundle elsewhere, set `unity3d-dape-monodbg-path` to the full path of
 Evil Ex commands are registered if Evil is loaded. Roslyn and Dape integrations
 are set up when `lsp-mode` and `dape` are loaded, respectively. Unity CLI,
 Roslyn, and DotRush features require their external tools as described above.
+
+When `quickfixlist-mode` is installed, `C-c u l` opens diagnostics from the
+current LSP workspace in its quickfix list. A sibling `../quickfixlist-mode`
+checkout is discovered automatically; otherwise, add that package to Emacs's
+`load-path`. `C-c u D` remains the Roslyn diagnostics refresh command.

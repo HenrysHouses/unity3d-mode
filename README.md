@@ -110,6 +110,10 @@ the bundle elsewhere, set `unity3d-dape-monodbg-path` to the full path of
 
 ## Optional integrations
 
+When Yasnippet is available, the package loads its bundled snippets and activates
+the `unity3d-mode` snippet category only in Unity project buffers. Generic C#
+templates are grouped under `C#`, with Unity-specific templates under `C# > Unity`.
+
 Evil Ex commands are registered if Evil is loaded. Roslyn and Dape integrations
 are set up when `lsp-mode` and `dape` are loaded, respectively. Unity CLI,
 Roslyn, and DotRush features require their external tools as described above.

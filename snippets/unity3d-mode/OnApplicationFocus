@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnApplicationFocus(bool focusStatus)
+{
+	$0
+}

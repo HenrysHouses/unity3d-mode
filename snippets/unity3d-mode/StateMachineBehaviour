@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;public class `(file-name-base (buffer-file-name))` : StateMachineBehaviour {	public override void OnStateEnter(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) {		$0	}}

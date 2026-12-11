@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+[RequireComponent(typeof($0))]

@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnApplicationPause(bool pauseStatus)
+{
+	$0
+}

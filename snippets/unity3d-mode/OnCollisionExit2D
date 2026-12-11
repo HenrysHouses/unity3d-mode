@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnCollisionExit2D(Collision2D other)
+{
+	$0
+}

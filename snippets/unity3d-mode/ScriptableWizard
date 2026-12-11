@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;using UnityEditor;public class `(file-name-base (buffer-file-name))`: ScriptableWizard {	[MenuItem("${1:Tools/My Wizard}")]	private static void MenuEntryCall() {		DisplayWizard<`(file-name-base (buffer-file-name))`>${2:Title});	}	private void OnWizardCreate() {		$0	}}

@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnJointBreak2D(Joint2D brokenJoint)
+{
+	$0
+}

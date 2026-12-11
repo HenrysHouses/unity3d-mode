@@ -40,6 +40,8 @@
 (declare-function make-lsp-client "lsp-mode" (&rest args))
 (declare-function quickfixlist-lsp-diagnostics "quickfixlist-mode"
   (&optional all-workspaces))
+(declare-function yas-activate-extra-mode "yasnippet" (mode))
+(declare-function yas-reload-all "yasnippet" (&optional no-jit interactive))
 
 (defun unity3d--home-dir ()
   "Return the user's home directory from $HOME."
@@ -49,6 +51,10 @@
   (file-name-directory
    (or load-file-name buffer-file-name (locate-library "unity3d") default-directory))
   "Directory from which `unity3d' was loaded.")
+
+(defconst unity3d--snippets-dir
+  (expand-file-name "snippets" unity3d--package-dir)
+  "Directory containing snippets bundled with `unity3d'.")
 
 (defun unity3d--default-analyzer-targets ()
   "Locate the bundled UnityAnalyzer.targets file, if present."
@@ -1565,6 +1571,20 @@ exits. Signals an error if the current window manager is not Hyprland."
   :lighter " unity3d"
   :keymap unity3d-mode-map
   :group 'unity3d)
+
+(defun unity3d--activate-yasnippet-mode ()
+  "Activate snippets bundled with `unity3d' in the current buffer."
+  (yas-activate-extra-mode 'unity3d-mode))
+
+(with-eval-after-load 'yasnippet
+  (when (file-directory-p unity3d--snippets-dir)
+    (add-to-list 'yas-snippet-dirs unity3d--snippets-dir t)
+    (add-hook 'unity3d-mode-hook #'unity3d--activate-yasnippet-mode)
+    (yas-reload-all)
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (bound-and-true-p unity3d-mode)
+          (unity3d--activate-yasnippet-mode))))))
 
 ;;;###autoload
 (defun unity3d-maybe-enable-mode ()

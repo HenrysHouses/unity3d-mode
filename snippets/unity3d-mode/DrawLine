@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+Debug.DrawLine(Vector3 ${1:start}, Vector3 ${2:end}, Color ${3:color} = Color.white, float ${4:duration} = 0.0f, bool ${5:depthTest} = true);

@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;using UnityEditor;[CustomPropertyDrawer(typeof(${1:PropertyType}))]public class `(file-name-base (buffer-file-name))`: PropertyDrawer {	public override void OnGUI(Rect position, SerializedProperty property, GUIContent label) {		$0	}}

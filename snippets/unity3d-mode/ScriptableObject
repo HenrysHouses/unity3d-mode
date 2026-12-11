@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;[CreateAssetMenu(fileName = "${1:fileName}", menuName = "${2:menuName}", order = ${3:0})]public class `(file-name-base (buffer-file-name))` : ScriptableObject {	$0}

@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnAudioFilterRead(float[] data, int channels)
+{
+	$0
+}

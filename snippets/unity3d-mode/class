@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#
+# --
+public class `(file-name-base (buffer-file-name))` {	$0}

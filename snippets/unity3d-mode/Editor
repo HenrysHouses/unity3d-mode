@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;using UnityEditor;[CustomEditor(typeof(${1:Component}))]public class `(file-name-base (buffer-file-name))` : Editor {	public override void OnInspectorGUI() {		base.OnInspectorGUI();		$0	}}

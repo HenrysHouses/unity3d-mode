@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnStateMove(Animator animator, AnimatorStateInfo animatorStateInfo, int layerIndex)
+{
+	$0
+}

@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;using UnityEngine.Networking;public class `(file-name-base (buffer-file-name))` : NetworkBehaviour {	$0}

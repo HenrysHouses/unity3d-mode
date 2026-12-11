@@ -1,0 +1,4 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+using UnityEngine;using UnityEditor;public class `(file-name-base (buffer-file-name))` : EditorWindow {	[MenuItem("${1:Window/My Window}")]	private static void ShowWindow() {		var window = GetWindow<`(file-name-base (buffer-file-name))`>();		window.titleContent = new GUIContent("${2:My Window}");		window.Show();	}	private void OnGUI() {		$0	}}

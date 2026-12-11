@@ -1,0 +1,7 @@
+# -*- mode: snippet -*-
+# group: C#.Unity
+# --
+private void OnParticleCollision(GameObject other)
+{
+	$0
+}
